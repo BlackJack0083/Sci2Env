@@ -1,4 +1,4 @@
-"""Review an existing Draft PR and publish its versioned decisions."""
+"""Review an existing PR and publish its versioned decisions."""
 
 import argparse
 import hashlib

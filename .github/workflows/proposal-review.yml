@@ -1,9 +1,9 @@
-name: Draft proposal and human review
+name: Proposal and human review
 
-# 审核上游已经创建的 Draft PR。专家材料位于 tasks/<domain>/<field>/<task-name>/。
+# 审核上游已经创建的 PR。专家材料位于 tasks/<domain>/<field>/<task-name>/。
 # 以下事件会启动审核或记录人工决定：
-#   - 打开、重开、转回 Draft，或向 Draft PR 推送提交：检查当前版本的材料（Node 1）。
-#   - 维护者手动运行并填写 pr_number：重新检查指定的 Draft PR。
+#   - 打开、重开、转回草稿状态或推送新提交：检查当前版本的材料（Node 1）。
+#   - 维护者手动运行并填写 pr_number：重新检查指定的 PR。
 #   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录裁决（Node 2）。
 on:
   pull_request_target:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: 已创建的 Draft PR 编号
+        description: 已创建的 PR 编号
         required: true
         type: number
 
@@ -44,7 +44,7 @@ jobs:
       # PR 事件可能排队：专家已推送 B 时，提交 A 的 opened 事件才轮到执行。
       # 这里向 GitHub 查询当前 PR，发现 head 已变化就跳过 A。手动运行和评论事件
       # 没有事件 head，使用查询到的当前提交。后续作业共用这次选定的 head 和 base。
-      - name: Resolve open draft and pin revision
+      - name: Resolve PR and pin revision
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,7 +57,7 @@ jobs:
           if ! jq -e --arg branch "$DEFAULT_BRANCH" --arg head "$EVENT_HEAD" \
             '.state == "open" and .draft and .base.ref == $branch and ($head == "" or .head.sha == $head)' \
             <<< "$pr" >/dev/null; then
-            echo "PR is no longer an eligible draft at this revision."
+            echo "PR no longer meets the review conditions at this revision."
             exit 0
           fi
           route=review

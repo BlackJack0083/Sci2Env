@@ -1,19 +1,19 @@
 # Sci2Env
 
-用一条 Draft PR 把专家原创的科研提案迭代成可验证的 Harbor 任务。GitHub Actions 负责协作和检查，Python 工具使用 uv 管理。
+用一条 PR 把专家原创的科研提案迭代成可验证的 Harbor 任务。GitHub Actions 负责协作和检查，Python 工具使用 uv 管理。
 
 ## 审核入口
 
-Sci2Env 接收已经创建、目标为默认分支的 Draft PR。上游负责接收表单、整理专家材料，并以专家的 GitHub 身份创建 PR。仓库交接输入是一条 PR，其中包含一道题的 `tasks/<domain>/<field>/<task-name>/` 目录。
+Sci2Env 接收已经创建、目标为默认分支的 PR。上游负责接收表单、整理专家材料，并以专家的 GitHub 身份创建 PR。仓库交接输入是一条 PR，其中包含一道题的 `tasks/<domain>/<field>/<task-name>/` 目录。
 
-1. `check-trigger` 核对 PR 状态、目标分支和提交，区分材料审核与人工裁决。专家推送修订后，GitHub 自动触发新一轮预检。
+1. `check-trigger` 核对目标分支和提交。当前提案审核接受处于草稿状态的开放 PR，区分材料审核与人工裁决。专家推送修订后，GitHub 自动触发新一轮预检。
 2. `inspect` 只读检查该版本的材料，生成 `materials.json`。可信脚本来自默认分支，提交的工具样例在隔离容器内执行。
 3. `proposal` 读取既有评审记录，按需调用 Review Agent。`Format and post comment` 步骤发布版本、审核意见和送审通知。相同材料的重复事件复用本轮结论，历史版本留在原 PR。
 4. 获派评审人按送审评论中的版本回复 `/approve`、`/revise` 或 `/decline`，下一行写理由。人工裁决走评论路径，不调用模型。
 
-维护者可在 Actions 的 **Draft proposal and human review → Run workflow** 中从默认分支运行，填写 `pr_number` 重新检查指定 Draft PR。此入口可重试网关失败或重新评估仍待补材料的初稿；同一版已分派或已有人工裁决的记录会保留。
+维护者可在 Actions 的 **Proposal and human review → Run workflow** 中从默认分支运行，填写 `pr_number` 重新检查指定 PR。此入口可重试网关失败或重新评估仍待补材料的初稿；同一版已分派或已有人工裁决的记录会保留。
 
-Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 Draft PR。改 rubric 或模型配置后，在下一次有效的 Draft PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
+Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 PR。改 rubric 或模型配置后，在下一次有效的 PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
 
 ### 维护者配置
 
@@ -50,7 +50,7 @@ tasks/earth-sciences/geosciences/river-cutoff-catalogue/
 
 ## Node 1 需求：专家材料审查与只读试跑
 
-Node 1 从以专家账号创建的 Draft PR 开始，到某一版科研材料具备人工评审条件为止。专家可先提交已有材料，在同一 PR 内逐次补齐。专家负责原创题面、科学定义、参考方法和验收口径；Review Agent 只读审查本次提交，按需试跑已有工具，并反馈证据与缺口；Node 2 的独立领域评审人负责人工裁决。
+Node 1 从以专家账号创建的 PR 开始，到某一版科研材料具备人工评审条件为止。专家可先提交已有材料，在同一 PR 内逐次补齐。专家负责原创题面、科学定义、参考方法和验收口径；Review Agent 只读审查本次提交，按需试跑已有工具，并反馈证据与缺口；Node 2 的独立领域评审人负责人工裁决。
 
 | 场景 | Node 1 应具备的能力 | 应留下的证据 |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ Node 1 从以专家账号创建的 Draft PR 开始，到某一版科研材料具
 
 | 节点 | 已接入 | 待接入 |
 | --- | --- | --- |
-| /task-proposal | Draft PR 事件自动登记、按材料版本自检、数据抽样、工具冒烟、逐项反馈 | 主动读文件、按需发起只读试跑并回传证据、私有存储适配 |
+| /task-proposal | PR 事件自动登记、按材料版本自检、数据抽样、工具冒烟、逐项反馈 | 主动读文件、按需发起只读试跑并回传证据、私有存储适配 |
 | /proposal-review | 自检通过后自动分派、人工裁决、意见与送审版本关联、同 PR 返修 | 真实评审名单及现场联调 |
 | /proposal-implement | 在同一 PR 对任务包自动运行文件与 TBS 静态检查 | 实现命令、获批版本核验、Agent 写包、镜像构建、oracle/Nop |
 | /pr-review | 复用原 PR 转 Ready 与 GitHub 原生人工 review | 评审命令、Agent 评审、盲测/hint 试跑、双审合并门禁与版本登记 |
@@ -85,7 +85,7 @@ Node 1 从以专家账号创建的 Draft PR 开始，到某一版科研材料具
 | `ci_checks/check-separate-verifier.sh` | 原样使用，检查单独的 verifier 配置、镜像和产物路径 |
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/task-implementation.toml` | Node 1 加载完整上游 Markdown 和独立的项目材料补充。实现 rubric 留给 Node 4 |
-| `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 Draft PR 事件、自动分派和评审人评论串联 |
+| `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
 | `.github/reviewer-pool.yml`、`.github/scripts/pick_reviewer.py` | 可参考领域分派，本项目按科学领域自动分派 |
 | `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 参考只读执行与可信结果回写分离的思路。待确定 Lab 构建、沙箱、模型网关与费用额度后接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |

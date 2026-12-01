@@ -1,4 +1,4 @@
-"""Exercise draft PR events from first upload through revision and human approval."""
+"""Exercise proposal review events from first upload through revision and human approval."""
 
 import hashlib
 from pathlib import Path
