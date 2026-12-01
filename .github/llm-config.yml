@@ -1,6 +1,95 @@
-# Node 1's scientific proposal review and the local rubric evaluation use the
-# same Chat Completions endpoint. The credential is the SCI2ENV_MODEL_KEY secret.
+# Based on Terminal-Bench-Science 3a8961189e61996815243931bccbdfe044951c1c (.github/llm-config.yml).
+# Node 1 consumes proposal_review and gateways. Harbor and PR-review sections
+# are upstream presets for future workflows. A preset alone starts no runs.
+
+gateways:
+  lab:
+    base_url: ""  # OpenAI-compatible API root, including /v1.
+    api_key_secret: SCI2ENV_MODEL_KEY
+    surfaces: [openai]
+  direct:  # For Node 1, direct means OpenAI Chat Completions.
+    base_url: https://api.openai.com/v1
+    api_key_secret: OPENAI_API_KEY
+    surfaces: [openai]
+  ppapi:
+    base_url: https://app-us.ppapi.ai/v1
+    api_key_secret: PPAPI_API_KEY
+    surfaces: [openai, anthropic, responses]
+  mercor:
+    base_url: https://api.appintheloop.com/v1
+    api_key_secret: MERCOR_API_KEY
+    surfaces: [openai]
+  portkey:
+    base_url: https://api.portkey.ai
+    api_key_secret: PORTKEY_API_KEY
+    surfaces: [openai, anthropic]
+  moonshot:
+    base_url: https://api.moonshot.ai/v1
+    api_key_secret: MOONSHOT_API_KEY
+    surfaces: [openai]
+
+harbor_hub:
+  upload: false
+  visibility: private
+  org: ""
+  share_orgs: []
+  share_users: []
+
+harbor_run:
+  trials: 1
+  env: docker
+  hosted_credentials: github
+  validate_env: docker
+  oracle_env: docker
+  agents:
+    - agent: claude-code
+      model: claude-opus-5-5
+      llm_provider: direct
+      key_proxy: true
+      run: true
+      cheat: true
+      kwargs:
+        reasoning_effort: xhigh
+      env:
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
+    - agent: claude-code
+      model: claude-fable-5-2
+      llm_provider: direct
+      key_proxy: true
+      run: true
+      cheat: true
+      kwargs:
+        reasoning_effort: xhigh
+      env:
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128000"
+    - agent: codex
+      model: gpt-6-astra
+      llm_provider: direct
+      key_proxy: true
+      run: true
+      cheat: true
+      kwargs:
+        reasoning_effort: xhigh
+    - agent: terminus-2
+      model: openai/kimi-k3.1-pro
+      llm_provider: moonshot
+      run: false
+      cheat: true
+      kwargs:
+        model_info: {"max_input_tokens": 262144, "max_output_tokens": 32768, "input_cost_per_token": 0.000002, "output_cost_per_token": 0.00001, "cache_read_input_token_cost": 0.0000002}
+
+analyze:
+  enabled: true
+  agent: claude-code
+  model: claude-opus-5-5
+  llm_provider: direct
+
+review:
+  agent: codex
+  model: gpt-6-astra
+  llm_provider: direct
+
 proposal_review:
-  model: ""
-  endpoint: ""  # Full URL including /chat/completions.
-  model_revision: ""  # Set when a gateway alias changes its underlying deployment.
+  llm_provider: lab
+  model: ""  # Fill in the model deployed on the selected gateway.
+  model_revision: ""

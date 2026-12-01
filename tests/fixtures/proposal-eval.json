@@ -1,5 +1,5 @@
 {
-  "task": "tasks/physical-sciences/astronomy/stellar-period",
+  "task": "tasks/mathematical-and-physical-sciences/astronomy/stellar-period",
   "provenance": "合成教学样例。预期标签仅用于开发回归，待领域专家独立校准。",
   "sources": {
     "instruction.md": {

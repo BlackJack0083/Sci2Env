@@ -1,7 +1,78 @@
-# Node 2 assigns the reviewer by the field in tasks/<domain>/<field>/<task>/.
-# Use GitHub logins, without @. For example, add an astronomy list under
-# reviewers_by_field once the team has confirmed who can review those tasks.
-reviewers_by_field: {}
+# Reviewer pools follow Terminal-Bench-Science at 3a89611.
+# Node 2 selects by the field in tasks/<domain>/<field>/<task>/.
+# Add confirmed GitHub logins (without @) to the corresponding list.
+reviewers_by_field:
 
-# Used when the field has no eligible reviewer after excluding the PR author.
+  # 数理 — mathematical-and-physical-sciences
+  mathematics: []  # 数学
+  mechanics: []  # 力学
+  astronomy: []  # 天文学
+  physics: []  # 物理学
+
+  # 化学 — chemical-sciences
+  inorganic-chemistry: []  # 无机化学
+  organic-chemistry: []  # 有机化学
+  physical-and-analytical-chemistry: []  # 物理与分析化学
+  polymer-science: []  # 高分子科学
+  chemical-engineering: []  # 化学工程
+  chemical-biology: []  # 化学生物学
+
+  # 生命 — life-sciences
+  microbiology: []  # 微生物学
+  botany: []  # 植物学
+  zoology: []  # 动物学
+  ecology: []  # 生态学
+  molecular-genetic-and-cell-biology: []  # 分子、遗传与细胞生物学
+  immunology: []  # 免疫学
+  neuroscience-and-integrative-physiology: []  # 神经与整合生理学
+  bioengineering-and-developmental-biology: []  # 生物工程与发育生物学
+  agricultural-and-forestry-sciences: []  # 农业与林业科学
+  animal-veterinary-aquatic-and-food-sciences: []  # 畜牧、兽医、水产与食品科学
+
+  # 地球 — earth-sciences
+  geography: []  # 地理学
+  geology-and-geochemistry: []  # 地质与地球化学
+  geophysics-and-space-physics: []  # 地球物理与空间物理
+  atmospheric-and-ocean-sciences: []  # 大气与海洋科学
+
+  # 工程 — engineering-sciences
+  metallurgical-and-mining-engineering: []  # 冶金与矿业工程
+  mechanical-engineering: []  # 机械工程
+  energy-and-electrical-engineering: []  # 能源与电气工程
+  architectural-and-structural-engineering: []  # 建筑与结构工程
+  hydraulic-and-ocean-engineering: []  # 水利与海洋工程
+
+  # 材料 — materials-science
+  metallic-materials: []  # 金属材料
+  inorganic-nonmetallic-materials: []  # 无机非金属材料
+  organic-polymer-materials: []  # 有机高分子材料
+
+  # 信息 — information-sciences
+  electronics-and-information-systems: []  # 电子学与信息系统
+  computer-science: []  # 计算机科学
+  automation: []  # 自动化
+  semiconductor-science-and-information-devices: []  # 半导体科学与信息器件
+  optics-and-optoelectronics: []  # 光学和光电子学
+
+  # 医学 — medical-sciences
+  respiratory-and-circulatory-medicine: []  # 呼吸与循环医学
+  digestive-urinary-and-metabolic-medicine: []  # 消化、泌尿与代谢医学
+  hematology-immunology-and-infectious-diseases: []  # 血液、免疫与感染医学
+  reproductive-and-perinatal-medicine: []  # 生殖与围生医学
+  sports-dermatological-and-geriatric-medicine: []  # 运动、皮肤与老年医学
+  neurology-and-psychiatry: []  # 神经与精神医学
+  ophthalmology-otorhinolaryngology-and-oral-medicine: []  # 眼耳鼻喉与口腔医学
+  emergency-critical-care-and-rehabilitation-medicine: []  # 急重症与康复医学
+  oncology: []  # 肿瘤学
+  medical-technology-and-special-medicine: []  # 医学技术与特种医学
+  preventive-endemic-and-occupational-medicine: []  # 预防、地方病与职业医学
+  traditional-chinese-and-integrative-medicine: []  # 中医药与中西医结合
+  pharmacy-and-pharmacology: []  # 药物学与药理学
+
+# Node 2 uses this pool when the field has no eligible domain reviewer.
 reviewers_domain_backup: []
+
+# TBS roles reserved for implementation PRs and infrastructure maintenance.
+reviewers_technical: []
+reviewers_final: []
+infra_owners: []

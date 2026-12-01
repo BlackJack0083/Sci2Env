@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
+from proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback, review_model
 from proposal_review import evaluate, process, publish, records
 
 
@@ -181,6 +181,17 @@ class ProposalEventsTest(unittest.TestCase):
             self.assertEqual(record["reviewer"], "backup-reviewer")
             self.event("created", "backup-reviewer", command=f"/approve {self.head}\nVerified.")
             self.assertEqual(self.states()[-1], "approved")
+
+    def test_gateway_selects_matching_endpoint_and_credential(self):
+        config = {"model": "@provider/model", "llm_provider": "portkey"}
+        with patch("proposal_feedback.LLM_CONFIG", config), patch.dict(os.environ, {}, clear=True):
+            settings = review_model()
+            self.assertEqual(settings["endpoint"], "https://api.portkey.ai/v1/chat/completions")
+            self.assertEqual(settings["api_key_secret"], "PORTKEY_API_KEY")
+            os.environ["SCI2ENV_MODEL_URL"] = "https://lab.example/custom"
+            settings = review_model()
+            self.assertEqual(settings["endpoint"], "https://lab.example/custom")
+            self.assertEqual(settings["api_key_secret"], "SCI2ENV_MODEL_KEY")
 
     def test_no_independent_reviewer(self):
         os.environ["SCI2ENV_REVIEWERS_BY_FIELD"] = '{"astronomy":["author"]}'

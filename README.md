@@ -17,8 +17,8 @@ Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubri
 
 ### 维护者配置
 
-- [评审人名单](.github/reviewer-pool.yml) 供 Node 2 分派和核验人工裁决。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，使用 `reviewers_domain_backup`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
-- [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。在 `proposal_review` 填写 `model`、完整的 Chat Completions `endpoint` 和可选的 `model_revision`。已有部署的 `SCI2ENV_MODEL`、`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL_REVISION` 可逐项覆盖。认证密钥仅放在 Actions Secret `SCI2ENV_MODEL_KEY`。线上工作流从默认分支读取这两份 YAML。
+- [评审人名单](.github/reviewer-pool.yml) 按征集表的 8 个一级大类分组，列出 50 个二级学科。中文注释对应原名，英文键用于任务路径和 Node 2 分派。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，使用 `reviewers_domain_backup`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
+- [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。在 `gateways.lab.base_url` 填写实验室网关的 API 根地址，在 `proposal_review.model` 填写实际部署的模型。选择其他兼容网关时，填 `proposal_review.llm_provider` 并配置该网关条目指定的 Actions Secret。当前 Node 1 使用 Chat Completions。旧版完整端点覆盖 `SCI2ENV_MODEL_URL` 配合 `SCI2ENV_MODEL_KEY` 优先使用；`SCI2ENV_MODEL` 和 `SCI2ENV_MODEL_REVISION` 仍可覆盖模型名和部署版本。线上工作流从默认分支读取这两份 YAML。
 - [判分负例试验提示词](.github/hack-trial-prompt.md) 供 Node 4 验证已知错误的科学输出是否得到预期扣分。目前可由评审人手动使用，自动 rollout 待接入。
 
 模型读取材料目录的文本节选、清单、数据样例检查及工具试跑结论。各项材料核验须给出文件依据。材料预检无阻塞且 Agent 自检通过后自动送审。缺网关、模型调用失败或材料需修订时均不会分派。公开仓库的外部非协作者需要授权才能获得模型自检。
@@ -28,7 +28,7 @@ Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubri
 以河流裁弯事件目录任务为例，根据表单材料自动创建的初始 PR 可以包含以下材料。文件名为示例，参考方法和评分标准可提交文档或已有脚本。
 
 ```text
-tasks/earth-sciences/geosciences/river-cutoff-catalogue/
+tasks/earth-sciences/geography/river-cutoff-catalogue/
 ├── instruction.md                  # 专家题面，也接受 instruction.docx
 ├── environment/env_requirements.md # 软件、版本、运行条件
 ├── data/                           # 解题时可见的输入数据和参数
@@ -90,7 +90,8 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/task-implementation.toml` | Node 1 加载完整上游 Markdown 和独立的项目材料补充。实现 rubric 留给 Node 4 |
 | `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
-| `.github/reviewer-pool.yml`、`.github/scripts/pick_reviewer.py` | 复用按领域配置评审人和后备名单的方式，本项目在 Node 2 自动分派 |
+| `.github/reviewer-pool.yml` | 复用上游五个池字段。Node 2 使用学科与领域后备名单。技术评审、终审与基础设施负责人预留给后续工作流 |
+| `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。Harbor 试跑和 Hub 上传仍待接入 |
 | `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 参考只读执行与可信结果回写分离的思路。待确定 Lab 构建、沙箱、模型网关与费用额度后接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 
@@ -117,7 +118,7 @@ uv run --locked python -m unittest discover -s tests
 [PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。变更涉及三个构建配置文件之一，或任务已有 `task.toml` 时，工作流先校验任务包必需文件，再把目录传给八个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
 
 ```sh
-bash ci_checks/check-separate-verifier.sh tasks/physical-sciences/astronomy/orbit
+bash ci_checks/check-separate-verifier.sh tasks/mathematical-and-physical-sciences/astronomy/orbit
 ```
 
 材料预检使用独立只读 job、固定提交并隔离试跑；回写 job 仅执行默认分支代码；静态检查使用只读权限，不运行题目提交的 Dockerfile、solution 或 verifier。

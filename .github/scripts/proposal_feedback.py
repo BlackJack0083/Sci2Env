@@ -6,13 +6,15 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 import yaml
 
 
-LLM_CONFIG = yaml.safe_load((Path(__file__).resolve().parents[1] / "llm-config.yml").read_text())["proposal_review"]
+CONFIG = yaml.safe_load((Path(__file__).resolve().parents[1] / "llm-config.yml").read_text())
+LLM_CONFIG = CONFIG["proposal_review"]
 RUBRICS = Path(__file__).resolve().parents[2] / "rubrics"
 INSTRUCTION = "\n\n".join((RUBRICS / name).read_text(encoding="utf-8") for name in
                           ("proposal-materials.md", "task-proposal.md"))
@@ -44,10 +46,25 @@ def scientific_decision(review):
 
 def review_model():
     """Resolve repository settings and existing deployment overrides."""
+    provider = LLM_CONFIG.get("llm_provider", "lab")
+    # An existing full endpoint override belongs to the legacy Sci2Env key.
+    endpoint = os.getenv("SCI2ENV_MODEL_URL") or (LLM_CONFIG.get("endpoint") if provider == "lab" else "")
+    secret = "SCI2ENV_MODEL_KEY"
+    if not endpoint:
+        gateway = CONFIG["gateways"][provider]
+        if "openai" not in gateway["surfaces"]:
+            raise ValueError(f"{provider} does not support Chat Completions")
+        base = gateway["base_url"].rstrip("/")
+        if base:
+            if not urlsplit(base).path:
+                base += "/v1"
+            endpoint = base + "/chat/completions"
+        secret = gateway["api_key_secret"]
     return {
         "model": os.getenv("SCI2ENV_MODEL") or LLM_CONFIG["model"],
-        "endpoint": os.getenv("SCI2ENV_MODEL_URL") or LLM_CONFIG["endpoint"],
-        "model_revision": os.getenv("SCI2ENV_MODEL_REVISION") or LLM_CONFIG["model_revision"],
+        "endpoint": endpoint or "",
+        "model_revision": os.getenv("SCI2ENV_MODEL_REVISION") or LLM_CONFIG.get("model_revision", ""),
+        "api_key_secret": secret,
     }
 
 
@@ -78,7 +95,7 @@ def assess(report):
         {"role": "system", "content": INSTRUCTION},
         {"role": "user", "content": json.dumps(report, ensure_ascii=False)}]}
     headers = {"Content-Type": "application/json"}
-    if key := os.environ.get("SCI2ENV_MODEL_KEY"):
+    if key := os.getenv("SCI2ENV_REVIEW_API_KEY", os.getenv(config["api_key_secret"], "")):
         headers["Authorization"] = f"Bearer {key}"
     req = Request(config["endpoint"], data=json.dumps(payload).encode(), headers=headers)
     with urlopen(req, timeout=90) as response:
