@@ -1,7 +1,10 @@
 name: Draft proposal and human review
 
-# 上游已创建含专家材料的 Draft PR，本工作流从 GitHub 事件开始。
-# Node 1 审材料；Node 2 处理获派评审人的版本化评论。两个入口共用同一份 PR 历史。
+# 审核上游已经创建的 Draft PR。专家材料位于 tasks/<domain>/<field>/<task-name>/。
+# 以下事件会启动审核或记录人工决定：
+#   - 打开、重开、转回 Draft，或向 Draft PR 推送提交：检查当前版本的材料（Node 1）。
+#   - 维护者手动运行并填写 pr_number：重新检查指定的 Draft PR。
+#   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录裁决（Node 2）。
 on:
   pull_request_target:
     types: [opened, reopened, converted_to_draft, synchronize]
@@ -17,9 +20,10 @@ on:
 permissions: {}
 
 jobs:
-  # 先剔除普通评论、非 Draft 和其他目标分支，再解析当前版本。
-  # 人工调度使用默认分支的代码。评论者是否为获派评审人由裁决步骤根据最新送审记录判断。
   check-trigger:
+    # 先用事件本身能提供的信息做筛选，普通评论直接跳过，省去启动 runner 和查询 GitHub 的开销。
+    # issue_comment 同时包含 Issue 和 PR 评论，所以还要检查 issue.pull_request。
+    # 命令前缀只用于路由；评论人和送审版本由 proposal_review.py 根据分派记录核验。
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
       (github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
@@ -37,6 +41,9 @@ jobs:
       head: ${{ steps.resolve.outputs.head }}
       base: ${{ steps.resolve.outputs.base }}
     steps:
+      # PR 事件可能排队：专家已推送 B 时，提交 A 的 opened 事件才轮到执行。
+      # 这里向 GitHub 查询当前 PR，发现 head 已变化就跳过 A。手动运行和评论事件
+      # 没有事件 head，使用查询到的当前提交。后续作业共用这次选定的 head 和 base。
       - name: Resolve open draft and pin revision
         id: resolve
         env:
@@ -61,8 +68,7 @@ jobs:
             jq -r '"head=" + .head.sha, "base=" + .base.sha' <<< "$pr"
           } >> "$GITHUB_OUTPUT"
 
-  # 材料目录是待审输入。使用默认分支的检查程序，独立检出已固定的提交。
-  # 工具样例只在受限 Docker 中试跑。本作业没有模型密钥和 PR 写权限。
+  # route=review 时提取材料证据。人工裁决引用之前的送审记录，可以跳过取样和试跑。
   inspect:
     needs: check-trigger
     if: needs.check-trigger.outputs.route == 'review'
@@ -71,6 +77,8 @@ jobs:
     permissions:
       contents: read
     steps:
+      # engine/ 来自默认分支，snapshot/ 来自专家提交。分两次 checkout，是为了让 PR
+      # 可以修改科研材料，却无法用同一份提交替换负责检查这些材料的 Python 脚本。
       - uses: actions/checkout@v4
         with:
           path: engine
@@ -82,6 +90,8 @@ jobs:
           ref: ${{ needs.check-trigger.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
+      # inspect_materials.py 读取题面和附件、抽样数据。有工具样例时，在临时 Docker
+      # 容器中按原样试跑，只读挂载 tools/ 和 data/。此作业只持有仓库读权限。
       - name: Inspect scientific materials at the submitted commit
         env:
           BASE: ${{ needs.check-trigger.outputs.base }}
@@ -89,6 +99,8 @@ jobs:
           SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
         working-directory: engine
         run: python3 -m scripts.inspect_materials ../snapshot "$BASE" ../materials.json
+      # 两个作业使用不同的 runner。用本次 run 的 artifact 传递 materials.json，
+      # 让后面的模型审核能引用文件路径、抽样结果和阻塞原因。
       - uses: actions/upload-artifact@v4
         with:
           name: proposal-materials-${{ github.run_id }}
@@ -96,9 +108,13 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # 同一 PR 串行处理，防止两个事件同时分派。人工裁决跳过 inspect 和模型调用。
   proposal:
     needs: [check-trigger, inspect]
+    # 三种情况需要继续：
+    #   - review，预检成功：读取报告，审核材料并决定是否送交领域评审人。
+    #   - review，预检作业失败：给 PR 留下故障提示，让维护者知道要重跑哪一步。
+    #   - decision，预检已跳过：处理评审人对已送审版本的裁决。
+    # always() 让 GitHub 在依赖作业失败或跳过时仍检查上述条件；取消运行时停止回写。
     if: >-
       always() && !cancelled() && needs.check-trigger.result == 'success' &&
       (needs.check-trigger.outputs.route == 'decision' ||
@@ -110,6 +126,8 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
+    # 分派前要先读 PR 的现有评论。按 PR 编号排队，避免两个运行同时读到
+    # “尚未分派”，随后各发一条送审通知。
     concurrency:
       group: proposal-review-${{ needs.check-trigger.outputs.number }}
       queue: max
@@ -117,7 +135,8 @@ jobs:
       PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
       REVIEW_HEAD: ${{ needs.check-trigger.outputs.head }}
     steps:
-      # 发布作业只检出默认分支。下载的报告作为数据传给审核器。
+      # 此作业能发 PR 评论，因此只检出默认分支的代码。读取预检作业上传的报告
+      # 即可完成审核，无需在持有写权限的 runner 上执行专家提交的脚本。
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -128,6 +147,9 @@ jobs:
           name: proposal-materials-${{ github.run_id }}
           path: report
       - uses: astral-sh/setup-uv@v6
+      # evaluate 先读机器人以往的版本记录。对新的材料版本，用模型比较题面、
+      # 参考解和评分依据；普通重复事件复用已有反馈。收到人工裁决时，只核验
+      # 评审人、送审版本和理由。两条路径都把待发评论写到 runner 的临时文件。
       - name: Evaluate proposal or validate human decision
         id: evaluate
         env:
@@ -140,7 +162,9 @@ jobs:
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
           SCI2ENV_MODEL_KEY: ${{ needs.check-trigger.outputs.route == 'review' && secrets.SCI2ENV_MODEL_KEY || '' }}
         run: uv run --locked python -m scripts.proposal_review evaluate
-      # 预检作业失败或模型不可用时也发布失败提示。发布前重查版本，过期结果不能冒充新版意见。
+      # 模型调用失败时，evaluate 会留下故障说明再报错，所以失败也要进入发布步骤。
+      # publish 会重查 PR：如果专家在模型审核期间推送了新提交，就丢弃旧结果。
+      # 仍是同一版时才发布评论，保留历史记录供后续核对送审版本和评审人。
       - name: Format and post comment
         if: >-
           !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
