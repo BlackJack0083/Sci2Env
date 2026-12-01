@@ -1,6 +1,5 @@
-# Reviewer pools follow Terminal-Bench-Science at 3a89611.
-# Node 2 selects by the field in tasks/<domain>/<field>/<task>/.
-# Add confirmed GitHub logins (without @) to the corresponding list.
+# 按任务路径 tasks/<domain>/<field>/<task>/ 中的 field 分派评审人。
+# 在对应学科的列表中填写评审人的 GitHub 用户名，省略 @。
 reviewers_by_field:
 
   # 数理 — mathematical-and-physical-sciences
@@ -69,10 +68,10 @@ reviewers_by_field:
   traditional-chinese-and-integrative-medicine: []  # 中医药与中西医结合
   pharmacy-and-pharmacology: []  # 药物学与药理学
 
-# Node 2 uses this pool when the field has no eligible domain reviewer.
+# 排除提案作者后，如果该学科没有可分派的评审人，就从后备名单中选择。
 reviewers_domain_backup: []
 
-# TBS roles reserved for implementation PRs and infrastructure maintenance.
+# 以下名单供后续技术评审、终审和基础设施维护使用。
 reviewers_technical: []
 reviewers_final: []
 infra_owners: []
