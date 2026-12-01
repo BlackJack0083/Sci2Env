@@ -5,22 +5,24 @@
 ## 从专家表单到初始 Draft PR
 
 1. 专家在上游表单填写科学问题、输入数据、依赖工具、预期产出和难点，并提供原稿、附件或数据引用。
-2. 表单系统将本题材料整理成一个文件夹，保留数据、工具和参考结果的文件名及相对引用。在仓库中提交到 `tasks/<domain>/<field>/<task-name>/`，向默认分支创建一条 Draft PR。每条 PR 对应一道题。表单和创建 PR 的集成由上游团队负责。
+2. 上游团队负责表单。收到表单提交后，Sci2Env 侧负责自动将原稿和附件整理到 `tasks/<domain>/<field>/<task-name>/`，保留文件名和相对引用，并以填表专家本人授权的 GitHub 身份向默认分支创建 Draft PR。每道题对应一条 PR，PR 作者是该专家。
 3. Sci2Env 从 Draft PR 事件开始工作。Node 1 按提交版本读取任务文件，进行材料预检和 Agent 自检，在 PR 中指出需补齐的内容。补充材料推送到同一分支后自动复检。
 4. 材料就绪后，系统按目录中的 `<field>` 通知独立评审人。获派者按评论中的版本指令回复 `/approve`、`/revise` 或 `/decline` 并写明理由。
 5. 获批后在原任务目录继续实现 Harbor 包。实现阶段加入 `task.toml`、Dockerfile 和可运行的解题及评测脚本，再运行包检查和验收。
+
+当前仓库已接入从 Draft PR 事件开始的检查与评审。接收表单提交、自动整理文件和使用专家授权创建 PR 是待接入环节。
 
 Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 Draft PR。改 rubric 或模型配置后，在下一次有效的 Draft PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
 
 ### 维护者配置
 
-在仓库 Actions Variables 中设置 `SCI2ENV_REVIEWERS_BY_FIELD`，例如 `{"astronomy":["alice","bob"],"materials-science":["chen"]}`。这些是配置示例，请替换成真实评审人。可用 `"*"` 声明通用评审组。未设置分领域名单时兼容原变量 `SCI2ENV_REVIEWERS`（空格或逗号分隔）。系统排除 PR 提交人，按 PR 编号在合资格的人选间轮转，返修时优先沿用原评审人。名单为空时在 PR 提示维护者处理。
+在仓库 Actions Variables 中设置 `SCI2ENV_REVIEWERS_BY_FIELD`，例如 `{"astronomy":["alice","bob"],"materials-science":["chen"]}`。这些是配置示例，请替换成真实评审人。可用 `"*"` 声明通用评审组。未设置分领域名单时兼容原变量 `SCI2ENV_REVIEWERS`（空格或逗号分隔）。系统读取 PR 作者的 GitHub 登录名，从评审人选中排除该专家，按 PR 编号在合资格的人选间轮转，返修时优先沿用原评审人。名单为空时在 PR 提示维护者处理。
 
 自检使用维护者指定的兼容 Chat Completions 的网关。配置变量 `SCI2ENV_MODEL_URL`（完整 completions 端点）、`SCI2ENV_MODEL`（模型名），需要认证时设置 Actions Secret `SCI2ENV_MODEL_KEY`。模型读取材料目录的文本节选、清单、数据样例检查及工具试跑结论。各项材料核验须给出文件依据。材料预检无阻塞且 Agent 自检通过后自动送审。缺网关、模型调用失败或材料需修订时均不会分派。公开仓库的外部非协作者需要授权才能获得模型自检。
 
 ### 材料放在哪里
 
-以河流裁弯事件目录任务为例，表单生成的初始 PR 可以包含以下材料。文件名为示例，参考方法和评分标准可提交文档或已有脚本。
+以河流裁弯事件目录任务为例，根据表单材料自动创建的初始 PR 可以包含以下材料。文件名为示例，参考方法和评分标准可提交文档或已有脚本。
 
 ```text
 tasks/earth-sciences/geosciences/river-cutoff-catalogue/
