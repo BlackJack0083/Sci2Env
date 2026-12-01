@@ -114,7 +114,7 @@ def self_check(endpoint, revision, seen, allow_model, report):
                  {**revision, "state": "feedback-error"})
         raise RuntimeError("Scientific review unavailable") from error
     passed = passed and not issues
-    heading = "自检通过。" if passed else "请专家补充材料后重新自检。"
+    heading = "可转领域专家评审。" if passed else "请专家查看科学评审和材料核验意见，修订后推送。"
     body = "\n".join("    " + line for line in ("\n".join(issues) + "\n" + answer).splitlines())
     post(endpoint, f"`{head}` · {heading}\n\n{body}",
          {**revision, "state": "feedback" if passed else "needs-materials"})

@@ -41,7 +41,7 @@ def evaluate(cases, judge):
         differences = {key: {"expected": expected, "actual": assessment.checks[key]["status"]}
                        for key, expected in case["expected_checks"].items()
                        if assessment.checks[key]["status"] != expected}
-        results.append({"id": case["id"], "expected": case["expected"], "actual": actual,
+        results.append({"id": case["id"], "expected": case["expected"], "actual": actual, "science_decision": assessment.decision,
                         "check_differences": differences, "served_model": assessment.served_model})
     return {
         "judge": judge_identity(), "cases": results,

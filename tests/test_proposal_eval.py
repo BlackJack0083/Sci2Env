@@ -18,7 +18,7 @@ class CalibrationTest(unittest.TestCase):
             good_example = report == cases[0][1]
             checks = {key: {"status": "revise" if good_example else "pass"}
                       for c, _ in cases for key in c["expected_checks"]}
-            return Assessment(checks, not good_example and not report["issues"], "fixture-model")
+            return Assessment(checks, not good_example and not report["issues"], "fixture-model", "", "Accept")
 
         results = evaluate(cases, judge)
         self.assertEqual(results["unnecessary_revisions"], 1)

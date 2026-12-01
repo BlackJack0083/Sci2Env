@@ -11,4 +11,4 @@
 | check-verifier-tooling-baked、check-trial-network-fetch | 判分脚本临时安装测试工具、运行期访问外部网络的常见写法 |
 | check-pip-pinning | Dockerfile、test.sh 和 solve.sh 中的 pip 安装版本约束 |
 
-TBS 的其余脚本分属其他阶段或不同规则。例如 check-task-proposal-link 依赖 Discussion，check-task-fields 依赖上游发布元数据，check-task-timeout 固定 8 小时，check-binary-reward 要求二元分数。check-verifier-output 需要一次实际 Harbor 运行的产物，属于执行检查。提案科学性审查使用独立的 rubric，见 [当前维度](../rubrics/task-proposal.toml) 与 [上游 rubric](https://github.com/harbor-framework/terminal-bench-science/blob/3a8961189e61996815243931bccbdfe044951c1c/rubrics/task-proposal.md)。
+TBS 的其余脚本分属其他阶段或不同规则。例如 check-task-proposal-link 依赖 Discussion，check-task-fields 依赖上游发布元数据，check-task-timeout 固定 8 小时，check-binary-reward 要求二元分数。check-verifier-output 需要一次实际 Harbor 运行的产物，属于执行检查。提案科学性审查使用独立的 rubric，见 [随仓库提供的原文](../rubrics/task-proposal.md) 与 [上游 rubric](https://github.com/harbor-framework/terminal-bench-science/blob/3a8961189e61996815243931bccbdfe044951c1c/rubrics/task-proposal.md)。

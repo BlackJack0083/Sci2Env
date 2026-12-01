@@ -4,26 +4,44 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
+RUBRICS = Path(__file__).resolve().parents[1] / "rubrics"
+INSTRUCTION = "\n\n".join((RUBRICS / name).read_text(encoding="utf-8") for name in
+                          ("proposal-materials.md", "task-proposal.md"))
+CRITERIA = {"reference": "专家参考方法与评分依据", "data": "科研数据",
+            "tools": "专用工具", "compute": "计算条件"}
+SCIENCE_CRITERIA = ("Verifiable", "Well-Specified", "Solvable", "Difficult",
+                    "Scientifically Grounded & Interesting", "Scope", "Outcome-Verified")
+DECISIONS = {"Strong Reject", "Reject", "Uncertain", "Accept", "Strong Accept"}
 
 
-RUBRIC_PATH = Path(__file__).resolve().parents[1] / "rubrics/task-proposal.toml"
-RUBRIC_BYTES = RUBRIC_PATH.read_bytes()
-RUBRIC = tomllib.loads(RUBRIC_BYTES.decode())
-CRITERIA = {key: item["label"] for key, item in RUBRIC["criteria"].items()}
+def scientific_decision(review):
+    """Read the upstream Markdown result and reject incomplete model responses."""
+    plain = review.replace("**", "").strip()
+    sections = re.split(r"(?m)^##[ \t]+(.+?)[ \t]*$", plain)
+    by_title = {title.casefold(): body for title, body in zip(sections[1::2], sections[2::2])}
+    for title in SCIENCE_CRITERIA:
+        body = by_title.get(title.casefold(), "")
+        verdict = re.search(r"(?im)^Judgement:[ \t]*(.+?)[ \t]*$", body)
+        if not verdict or verdict[1] not in DECISIONS or not body[:verdict.start()].strip():
+            raise ValueError(f"Missing TBS analysis or judgement for {title}")
+    for title in ("scientific domain", "problem statement", "final analysis"):
+        if not by_title.get(title, "").strip():
+            raise ValueError(f"Missing TBS section {title}")
+    final = re.search(r"(?im)^Decision-Reason:[ \t]*([^\n]+)\n+Decision:[ \t]*(.+?)\s*\Z", plain)
+    if not final or not final[1].strip() or final[2] not in DECISIONS:
+        raise ValueError("Invalid TBS final decision")
+    return final[2]
 
 
 def judge_identity():
     """Identify the effective rubric, model deployment and gateway, excluding credentials."""
     return {
-        "rubric_sha256": hashlib.sha256(RUBRIC_BYTES).hexdigest(),
+        "rubric_sha256": hashlib.sha256(INSTRUCTION.encode()).hexdigest(),
         "model": os.environ.get("SCI2ENV_MODEL", ""),
         "model_revision": os.environ.get("SCI2ENV_MODEL_REVISION", ""),
         "gateway_sha256": hashlib.sha256(os.environ.get("SCI2ENV_MODEL_URL", "").encode()).hexdigest(),
@@ -35,16 +53,14 @@ class Assessment:
     checks: dict
     passed: bool
     served_model: str
+    science_review: str
+    decision: str
 
 
 def assess(report):
     """Run the production judge and enforce the material evidence requirements."""
-    instruction = "\n".join([
-        RUBRIC["role"], RUBRIC["response"],
-        *(f"{key} · {item['label']}：{item['guidance']}" for key, item in RUBRIC["criteria"].items()),
-    ])
     payload = {"model": os.environ["SCI2ENV_MODEL"], "messages": [
-        {"role": "system", "content": instruction},
+        {"role": "system", "content": INSTRUCTION},
         {"role": "user", "content": json.dumps(report, ensure_ascii=False)}]}
     headers = {"Content-Type": "application/json"}
     if key := os.environ.get("SCI2ENV_MODEL_KEY"):
@@ -53,8 +69,11 @@ def assess(report):
     with urlopen(req, timeout=90) as response:
         result = json.load(response)
     raw = result["choices"][0]["message"]["content"].strip()
-    rows = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
-    passed = not report.get("issues")
+    review = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+    science = review["science_review"]
+    decision = scientific_decision(science)
+    rows = review["materials"]
+    passed = not report.get("issues") and decision in {"Uncertain", "Accept", "Strong Accept"}
     checks = {}
     for key in CRITERIA:
         row = rows[key]
@@ -77,7 +96,7 @@ def assess(report):
                 raise ValueError(f"Missing revision request for {key}")
             passed = False
         checks[key] = row
-    return Assessment(checks, passed, result.get("model") or "")
+    return Assessment(checks, passed, result.get("model") or "", science, decision)
 
 
 def feedback(report):
@@ -87,4 +106,5 @@ def feedback(report):
              for key, row in result.checks.items()]
     if result.served_model:
         lines.append(f"网关返回模型：{result.served_model}")
+    lines.append(result.science_review)
     return result.passed, "\n\n".join(lines)

@@ -1,12 +1,14 @@
 """Exercise draft PR events from first upload through revision and human approval."""
 
+import hashlib
+from pathlib import Path
 import base64
 import json
 import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scripts.proposal_feedback import CRITERIA, feedback
+from scripts.proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
 from scripts.task_layout import material_version
 from scripts.proposal_review import process, records
 
@@ -241,25 +243,50 @@ class ProposalEventsTest(unittest.TestCase):
 
 
 class FeedbackGatewayTest(unittest.TestCase):
-    def test_posts_only_expert_text_and_returns_questions(self):
-        response = MagicMock()
-        rows = {key: {"status": "pass", "source": "solution/method.md", "finding": "有依据", "request": ""}
-                for key in CRITERIA}
+    def setUp(self):
+        self.rows = {key: {"status": "pass", "source": "solution/method.md", "finding": "有依据",
+                           "request": ""} for key in CRITERIA}
         for key in ("data", "tools"):
-            rows[key]["required"] = False
-        response.__enter__.return_value.read.return_value = json.dumps(
-            {"choices": [{"message": {"content": json.dumps(rows)}}]}).encode()
-        report = {"sources": {"solution/method.md": {"excerpt": "Expert method"}}}
-        with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback",
-                                     "SCI2ENV_MODEL": "lab-model", "SCI2ENV_MODEL_KEY": "test"}), \
-                patch("scripts.proposal_feedback.urlopen", return_value=response) as send:
-            self.assertTrue(feedback(report)[0])
-            rows["data"]["required"] = True
-            response.__enter__.return_value.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": json.dumps(rows)}}]}).encode()
-            self.assertFalse(feedback(report)[0])
-        request = send.call_args.args[0]
-        self.assertEqual(request.full_url, "https://lab.example/feedback")
-        data = json.loads(request.data)
-        self.assertEqual(json.loads(data["messages"][-1]["content"]), report)
-        self.assertEqual(data["model"], "lab-model")
+            self.rows[key]["required"] = False
+        self.report = {"sources": {"solution/method.md": {"excerpt": "Expert method"}}, "issues": []}
+
+    def review(self, decision, omit=None):
+        paragraphs = ["## Scientific Domain\nPhysical sciences / astronomy", "## Problem Statement\n估计周期"]
+        for title in SCIENCE_CRITERIA:
+            if title != omit:
+                paragraphs.append(f"## {title}\n证据支持，抽样有局限。\n**Judgement:** Accept")
+        paragraphs.append(f"## Final Analysis\n科学依据评估。\n**Decision-Reason:** 需考虑观测窗。\n**Decision:** {decision}")
+        science = "\n\n".join(paragraphs)
+        answer = {"science_review": science, "materials": self.rows}
+        gateway = MagicMock()
+        gateway.__enter__.return_value.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
+        with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback", "SCI2ENV_MODEL": "lab-model"}), \
+                patch("scripts.proposal_feedback.urlopen", return_value=gateway) as send:
+            passed, comment = feedback(self.report)
+        self.assertIn(science, comment)
+        return passed, json.loads(send.call_args.args[0].data)
+
+    def test_model_receives_pinned_original_and_separate_material_requirements(self):
+        passed, payload = self.review("Accept")
+        self.assertTrue(passed)
+        folder = Path(__file__).resolve().parents[1] / "rubrics"
+        original = (folder / "task-proposal.md").read_bytes()
+        self.assertEqual(hashlib.sha256(original).hexdigest(),
+                         "ee45c517470df802b13a47f15123e6c47a8dc1e9d737ffc70e844c8a06466426")
+        self.assertIn(original.decode(), payload["messages"][0]["content"])
+        self.assertIn((folder / "proposal-materials.md").read_text(), payload["messages"][0]["content"])
+        self.assertEqual(json.loads(payload["messages"][1]["content"]), self.report)
+
+    def test_five_verdicts_and_material_gate(self):
+        for verdict in ("Strong Accept", "Accept", "Uncertain", "Reject", "Strong Reject"):
+            with self.subTest(verdict=verdict):
+                self.assertEqual(self.review(verdict)[0], verdict in {"Strong Accept", "Accept", "Uncertain"})
+        self.rows["data"]["required"] = True
+        self.assertFalse(self.review("Strong Accept")[0])
+
+    def test_incomplete_scientific_review_is_not_accepted(self):
+        with self.assertRaisesRegex(ValueError, "Scope"):
+            self.review("Accept", omit="Scope")
+        with self.assertRaisesRegex(ValueError, "final decision"):
+            self.review("pass")

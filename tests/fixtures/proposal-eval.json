@@ -1,5 +1,5 @@
 {
-  "task": "stellar-period",
+  "task": "tasks/physical-sciences/astronomy/stellar-period",
   "provenance": "合成教学样例。预期标签仅用于开发回归，待领域专家独立校准。",
   "sources": {
     "instruction.md": {
@@ -23,11 +23,7 @@
       "id": "complete",
       "expected": "pass",
       "expected_checks": {
-        "science": "pass",
-        "difficulty": "pass",
-        "specification": "pass",
-        "solution": "pass",
-        "evaluation": "pass",
+        "reference": "pass",
         "data": "pass",
         "tools": "pass",
         "compute": "pass"
@@ -70,7 +66,7 @@
       "id": "inconsistent-units",
       "expected": "revise",
       "expected_checks": {
-        "evaluation": "revise"
+        "reference": "revise"
       },
       "replace_sources": {
         "tests/scoring.md": {
