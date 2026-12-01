@@ -1,5 +1,7 @@
-name: Proposal commands
+name: Draft proposal intake and human review
 on:
+  pull_request_target:
+    types: [opened, reopened, converted_to_draft, synchronize, edited]
   issue_comment:
     types: [created]
 
@@ -9,26 +11,32 @@ permissions:
   pull-requests: read
 
 jobs:
-  review:
+  proposal:
     if: >-
-      github.event.issue.pull_request &&
-      (startsWith(github.event.comment.body, '/task-proposal') ||
-       startsWith(github.event.comment.body, '/proposal-review') ||
-       startsWith(github.event.comment.body, '/approve') ||
-       startsWith(github.event.comment.body, '/revise') ||
-       startsWith(github.event.comment.body, '/decline'))
+      (github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '/approve ') ||
+        startsWith(github.event.comment.body, '/revise ') ||
+        startsWith(github.event.comment.body, '/decline ')))
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     concurrency:
-      group: proposal-review-${{ github.event.issue.number }}
-      cancel-in-progress: false
+      group: proposal-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max
     steps:
-      # issue_comment runs the trusted default-branch workflow and scripts.
+      # Never check out the PR head or execute submitted files in this credentialed job.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - name: Process proposal command
+      - name: Process proposal event
         env:
           GH_TOKEN: ${{ github.token }}
           SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
-        run: uv run --locked python scripts/proposal_review.py
+          SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
+        run: uv run --locked python -m scripts.proposal_review

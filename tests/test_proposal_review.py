@@ -1,54 +1,193 @@
-"""Verify that only the assigned reviewer can decide on the submitted revision."""
+"""Exercise draft PR events from first upload through revision and human approval."""
 
+import base64
+import json
+import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from scripts.proposal_review import handle, latest_record
+from scripts.proposal_feedback import feedback
+from scripts.proposal_review import process, records
 
 
-class ProposalReviewTest(unittest.TestCase):
+class ProposalEventsTest(unittest.TestCase):
     def setUp(self):
+        self.body = "- 科学领域：天文\n- [ ] 确认送审"
         self.head = "a" * 40
+        self.blob = "b" * 40
+        self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
+        self.clock = 0
+        self.private = True
+        config = {"SCI2ENV_REVIEWERS_BY_FIELD": '{"天文":["author","scientist"],"物理":["other"]}',
+                  "SCI2ENV_MODEL_URL": "https://gateway.example/v1/chat/completions",
+                  "SCI2ENV_MODEL": "lab-model"}
+        self.enter(patch.dict(os.environ, config, clear=True))
+        self.enter(patch("scripts.proposal_review.api", side_effect=self.api))
+        self.model = self.enter(patch("scripts.proposal_review.feedback", return_value="周期允许多大误差？"))
+
+    def enter(self, mock):
+        result = mock.start()
+        self.addCleanup(mock.stop)
+        return result
+
+    def pr(self):
+        return {"number": 1, "state": "open", "draft": True, "body": self.body,
+                "base": {"ref": "main"}, "head": {"sha": self.head},
+                "author_association": "NONE", "user": {"login": "author"},
+                "updated_at": f"2026-12-01T10:00:{self.clock:02d}Z"}
 
     def api(self, url, *args):
-        if url.endswith("/1"):
-            return {"state": "open", "draft": True, "user": {"login": "author"},
-                    "head": {"sha": self.head}}
+        if url.endswith("/pulls/1"):
+            return self.pr()
         if "/files?" in url:
-            return [[{"filename": "proposals/demo/proposal.md", "status": "added"}]]
-        return [self.comments]
+            return [[{"filename": "proposals/demo/proposal.md", "status": "added", "sha": self.blob}]]
+        if "/contents/" in url:
+            return {"content": base64.b64encode(self.text.encode()).decode(), "sha": self.blob}
+        if "/comments?" in url:
+            return [list(self.comments)]
+        self.assertTrue(url.endswith("/comments"))
+        self.comments.append({"body": args[-1].removeprefix("body="),
+                              "created_at": self.pr()["updated_at"], "user": {"login": "github-actions[bot]"}})
+        return self.comments[-1]
 
-    def send(self, actor, text):
-        event = {"issue": {"number": 1}, "comment": {"id": 1, "body": text,
-                 "user": {"login": actor}}}
-        with patch("scripts.proposal_review.api", side_effect=self.api):
-            reply = handle(event, "repos/example/science", {"scientist", "other", "author"})
-        self.comments.append({"body": reply, "user": {"login": "github-actions[bot]"}})
-        return reply
+    def event(self, action, actor="author", previous=None, command=None):
+        self.clock += 1
+        payload = {"action": action, "repository": {"default_branch": "main", "private": self.private},
+                   "sender": {"login": actor}}
+        if command:
+            payload.update(issue={"number": 1}, comment={"id": self.clock, "body": command, "user": {"login": actor}})
+        else:
+            payload["pull_request"] = self.pr()
+        if previous is not None:
+            payload["changes"] = {"body": {"from": previous}}
+        process(payload, "repos/example/science")
 
-    def test_revise_and_resubmit(self):
-        self.send("author", "/proposal-review @scientist")
-        self.send("scientist", f"/revise {self.head}\nSpecify units.")
-        self.assertEqual(latest_record(self.comments)["state"], "revision-requested")
-        self.head = "b" * 40
-        self.send("author", "/proposal-review @scientist")
-        self.send("scientist", f"/approve {self.head}\nUnits confirmed.")
-        self.assertEqual(latest_record(self.comments)["state"], "approved")
+    def confirm(self, actor="author"):
+        previous = self.body.replace("[x]", "[ ]")
+        self.body = previous.replace("[ ]", "[x]")
+        self.event("edited", actor, previous=previous)
 
-    def test_other_reviewer_and_stale_revision(self):
-        self.send("author", "/proposal-review @scientist")
-        self.send("other", f"/approve {self.head}\nOK")
-        self.head = "b" * 40
-        self.send("scientist", f"/approve {self.head}\nOK")
-        self.assertEqual(latest_record(self.comments)["state"], "submitted")
+    def states(self):
+        return [r["state"] for r in records(self.comments)]
 
-    def test_author_cannot_assign_self(self):
-        self.send("author", "/proposal-review @author")
-        self.assertEqual(latest_record(self.comments), {})
+    def test_open_registers_and_reports_once(self):
+        self.event("opened")
+        self.event("synchronize")
+        self.assertEqual(self.states(), ["registered", "feedback"])
+        self.model.assert_called_once_with(self.text)
+        self.assertNotIn("@scientist", str(self.comments))
 
-    def test_contributor_cannot_forge_assignment(self):
-        self.send("author", "/proposal-review @scientist")
+    def test_submit_revise_resubmit_and_approve(self):
+        self.event("opened")
+        self.confirm()
+        self.assertEqual(list(records(self.comments))[-1]["reviewer"], "scientist")
+        self.event("created", "scientist", command=f"/revise {self.head}\nSpecify units.")
+        self.blob, self.head = "d" * 40, "e" * 40
+        self.event("synchronize")
+        self.assertEqual(self.states()[-1], "feedback")
+        self.confirm()
+        self.event("created", "scientist", command=f"/approve {self.head}\nUnits verified.")
+        self.assertEqual(self.states(), ["registered", "feedback", "submitted", "revision-requested",
+                                         "registered", "feedback", "submitted", "approved"])
+
+    def test_only_author_can_confirm_and_only_assignee_can_decide(self):
+        self.event("opened")
+        self.confirm("other")
+        self.assertNotIn("submitted", self.states())
+        self.confirm()
+        self.event("created", "other", command=f"/approve {self.head}\nOK")
+        self.assertEqual(self.states()[-1], "submitted")
+
+    def test_new_proposal_invalidates_old_decision(self):
+        self.event("opened")
+        self.confirm()
+        old = self.head
+        self.blob, self.head = "d" * 40, "e" * 40
+        self.event("synchronize")
+        self.event("created", "scientist", command=f"/approve {old}\nOK")
+        self.assertNotIn("approved", self.states())
+
+    def test_assignment_is_idempotent(self):
+        self.event("opened")
+        self.confirm()
+        self.confirm()
+        self.assertEqual(self.states().count("submitted"), 1)
+
+    def test_implementation_commit_keeps_the_reviewed_proposal(self):
+        self.event("opened")
+        self.confirm()
+        submitted = self.head
+        self.head = "f" * 40
+        self.event("synchronize")
+        self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
+        self.assertEqual(self.states()[-1], "approved")
+        self.model.assert_called_once()
+
+    def test_forged_assignment_has_no_effect(self):
+        self.event("opened")
+        self.confirm()
         self.comments[-1]["user"]["login"] = "author"
-        self.send("scientist", f"/approve {self.head}\nOK")
-        self.assertEqual(latest_record(self.comments), {})
+        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.assertNotIn("approved", self.states())
+
+    def test_existing_manual_submission_can_still_be_reviewed(self):
+        legacy = {"state": "submitted", "path": "proposals/demo/proposal.md",
+                  "reviewer": "scientist", "head": self.head}
+        self.comments.append({"user": {"login": "github-actions[bot]"}, "created_at": self.pr()["updated_at"],
+                              "body": f"<!-- sci2env-proposal {json.dumps(legacy)} -->\nSubmitted"})
+        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.assertEqual(self.states()[-1], "approved")
+
+    def test_no_independent_reviewer(self):
+        os.environ["SCI2ENV_REVIEWERS_BY_FIELD"] = '{"天文":["author"]}'
+        self.event("opened")
+        self.confirm()
+        self.assertNotIn("submitted", self.states())
+        self.assertIn("缺少独立评审人", self.comments[-1]["body"])
+
+    def test_empty_or_unchanged_template_cannot_submit(self):
+        self.text = " "
+        self.event("opened")
+        self.confirm()
+        self.assertNotIn("submitted", self.states())
+        self.model.assert_not_called()
+
+    def test_feedback_must_precede_author_confirmation(self):
+        self.confirm()
+        self.assertEqual(self.states(), ["registered", "feedback"])
+        self.confirm()
+        self.assertEqual(self.states()[-1], "submitted")
+
+    def test_unconfigured_gateway_and_public_outside_author(self):
+        self.private = False
+        self.event("opened")
+        self.assertEqual(self.states()[-1], "basic")
+        self.private = True
+        del os.environ["SCI2ENV_MODEL_URL"], os.environ["SCI2ENV_MODEL"]
+        self.event("synchronize")
+        self.model.assert_not_called()
+
+    def test_failed_gateway_can_retry_without_submitting(self):
+        self.model.side_effect = OSError("unavailable")
+        with self.assertRaises(RuntimeError):
+            self.event("opened")
+        self.assertEqual(self.states(), ["registered", "feedback-error"])
+        self.model.side_effect = None
+        self.event("reopened")
+        self.assertEqual(self.states()[-1], "feedback")
+
+
+class FeedbackGatewayTest(unittest.TestCase):
+    def test_posts_only_expert_text_and_returns_questions(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"choices":[{"message":{"content":"Which units?"}}]}'
+        with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback",
+                                     "SCI2ENV_MODEL": "lab-model", "SCI2ENV_MODEL_KEY": "test"}), \
+                patch("scripts.proposal_feedback.urlopen", return_value=response) as send:
+            self.assertEqual(feedback("Expert draft"), "Which units?")
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, "https://lab.example/feedback")
+        data = json.loads(request.data)
+        self.assertEqual(data["messages"][-1], {"role": "user", "content": "Expert draft"})
+        self.assertEqual(data["model"], "lab-model")
