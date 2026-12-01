@@ -1,9 +1,3 @@
-科研任务请以 **Draft PR** 提交。以 `proposals/<task-id>/proposal.md` 为入口，在同一目录附上已有说明、数据或下载清单、工具样例、参考解和评分依据。实现阶段的 Harbor 包位于 `tasks/<task-id>/`。
+科研任务请以 **Draft PR** 提交到 `tasks/<domain>/<field>/<task-name>/`。将专家原稿放在任务目录的 `instruction.md` 或 `instruction.docx`，按需随附数据、工具、参考方法及评分依据。
 
-- 专家或代交人：
-- 科学领域：
-- 本轮希望评审人关注的问题：
-
-- [ ] 确认送审
-
-在 Node 1 补齐本题全部专家材料，材料预检和 Agent 自检通过后由提交人勾选。返修后查看新反馈，再取消勾选并重新勾选，提交新版本。
+GitHub Actions 自动检查本次材料。需要补充时，在同一分支修改并推送。检查通过后自动通知领域评审人。

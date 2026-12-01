@@ -17,6 +17,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
 
+from .task_layout import DRAFTS, PACKAGE_FILES, TASK_FILE, material_version
+
+
 SAMPLE_BYTES = 65536
 TEXT_LIMIT = 5000
 URL = re.compile(r"https?://[^\s<>()\[\]]+")
@@ -172,7 +175,7 @@ def tool_example(root, tool_files):
 def data_urls(name, text):
     if name == "data/download.md":
         return URL.findall(text)
-    if name not in {"instruction.md", "proposal.md"}:
+    if name != "instruction.md":
         return []
     links = []
     dataset_section = False
@@ -185,19 +188,21 @@ def data_urls(name, text):
 
 
 def inspect(repo, task, head, hosts, image):
-    folder = f"proposals/{task}"
-    root = repo / folder
-    tree = git(repo, "rev-parse", f"{head}:{folder}")
+    root = repo / task
+    entries = git(repo, "ls-tree", "-rz", f"{head}:{task}").rstrip("\0").split("\0")
+    tracked = []
+    for entry in entries:
+        meta, name = entry.split("\t", 1)
+        mode, _, sha = meta.split()
+        if name not in PACKAGE_FILES:
+            tracked.append((name, mode, sha))
+    tree = material_version(tracked)
     report = dict(head=head, task=task, tree=tree, sources={}, issues=[])
     sources, issues = report["sources"], report["issues"]
     # Only regular committed files. Do not follow submitted symlinks or submodules.
-    entries = git(repo, "ls-tree", "-rz", f"{head}:{folder}").rstrip("\0").split("\0")
     tool_files = []
     count = 0
-    entries.sort(key=lambda entry: (entry.split("\t", 1)[1] != "proposal.md", entry))
-    for entry in entries:
-        meta, name = entry.split("\t", 1)
-        mode = meta.split()[0]
+    for name, mode, _ in sorted(tracked, key=lambda row: (row[0] not in DRAFTS, row[0])):
         path = root / name
         if mode not in ("100644", "100755") or not path.is_file() or path.resolve() != path:
             issues.append(f"{name}：材料必须是实际文件或受控数据引用")
@@ -209,7 +214,7 @@ def inspect(repo, task, head, hosts, image):
                 raise ValueError("空文件")
             if name.startswith("tools/"):
                 tool_files.append(name)
-            if name in {"data/download.md", "proposal.md", "instruction.md"}:
+            if name in {"data/download.md", "instruction.md"}:
                 with path.open(encoding="utf-8-sig") as link_file:
                     links = data_urls(name, link_file.read(SAMPLE_BYTES))
                 if name == "data/download.md" and not links:
@@ -272,13 +277,12 @@ def main():
     args = parser.parse_args()
     repo = args.repo.resolve()
     head = git(repo, "rev-parse", "HEAD")
-    changes = git(repo, "diff", "--name-only", "-z", args.base + "...HEAD", "--", "proposals")
-    tasks = {p.split("/")[1] for p in changes.rstrip("\0").split("\0") if
-             re.fullmatch(r"proposals/[a-z0-9]+(?:-[a-z0-9]+)*/.+", p)}
+    changes = git(repo, "diff", "--no-renames", "--name-only", "-z", args.base + "...HEAD", "--", "tasks")
+    tasks = {m[1] for path in changes.split("\0") if (m := TASK_FILE.fullmatch(path))}
     report = {}
     if len(tasks) == 1:
         task = tasks.pop()
-        if (repo / "proposals" / task / "proposal.md").is_file():
+        if any((repo / task / draft).is_file() for draft in DRAFTS):
             hosts = set(os.environ.get("SCI2ENV_DATA_HOSTS", "").lower().replace(",", " ").split())
             report = inspect(repo, task, head, hosts, os.environ.get("SCI2ENV_SMOKE_IMAGE") or "python:3.12-slim")
     args.output.write_text(json.dumps(report, ensure_ascii=False))

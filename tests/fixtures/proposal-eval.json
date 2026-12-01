@@ -2,7 +2,7 @@
   "task": "stellar-period",
   "provenance": "合成教学样例。预期标签仅用于开发回归，待领域专家独立校准。",
   "sources": {
-    "proposal.md": {
+    "instruction.md": {
       "excerpt": "变星巡天人员需消除地面观测的昼夜别名，估计被遮掩恒星主周期。给定 data/flux.csv 中 1200 个不等间隔观测、离群点和质量标记。输出 result.json 中 period_days（天，区间 1.5–4 天）。采样窗导致日别名，须区别半周期与基频。人工折相检查约一小时。预计前沿模型结合参考方法可解。数据为随题提交的固定合成注入曲线 v1，不依赖外部工具。"
     },
     "data/flux.csv": {

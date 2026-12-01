@@ -1,7 +1,7 @@
 name: Draft proposal intake and human review
 on:
   pull_request_target:
-    types: [opened, reopened, converted_to_draft, synchronize, edited]
+    types: [opened, reopened, converted_to_draft, synchronize]
   issue_comment:
     types: [created]
 
@@ -36,7 +36,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           SCI2ENV_DATA_HOSTS: ${{ vars.SCI2ENV_DATA_HOSTS }}
           SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
-        run: python3 -I engine/scripts/inspect_materials.py snapshot "$BASE" materials.json
+        working-directory: engine
+        run: python3 -m scripts.inspect_materials ../snapshot "$BASE" ../materials.json
       - uses: actions/upload-artifact@v4
         with:
           name: proposal-materials-${{ github.run_id }}

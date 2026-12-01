@@ -8,7 +8,7 @@ from pathlib import Path
 from scripts.proposal_feedback import CRITERIA, assess, judge_identity
 
 
-CASES = Path(__file__).resolve().parents[1] / "ci_checks/proposal-cases/cases.json"
+CASES = Path(__file__).resolve().parents[1] / "tests/fixtures/proposal-eval.json"
 
 
 def load_cases(path):

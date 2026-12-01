@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 import zipfile
@@ -16,8 +17,8 @@ class MaterialsTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = Path(tmp.name).resolve()
-        self.root = self.repo / "proposals/orbit"
-        self.write("proposal.md", "根据光变曲线估计周期")
+        self.root = self.repo / "tasks/physical-sciences/astronomy/orbit"
+        self.write("instruction.md", "根据光变曲线估计周期")
         self.write("solution/method.md", "用参考星校正")
         self.write("tests/verification.md", "单位为秒，误差 1%")
         self.write("data/light.csv", "time,flux\n0,3\n1,4\n")
@@ -34,7 +35,7 @@ class MaterialsTest(unittest.TestCase):
     def report(self):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "material test")
-        return inspect(self.repo, "orbit", self.git("rev-parse", "HEAD"), set(), "unused")
+        return inspect(self.repo, self.root.relative_to(self.repo).as_posix(), self.git("rev-parse", "HEAD"), set(), "unused")
 
     def test_solution_score_data_and_word(self):
         path = self.root / "instruction.docx"
@@ -50,12 +51,38 @@ class MaterialsTest(unittest.TestCase):
         self.assertNotEqual(new["tree"], r["tree"])
         self.assertTrue(any("列数" in msg for msg in new["issues"]))
 
+    def test_draft_workflow_accepts_word_original_without_harbor_package(self):
+        (self.root / "instruction.md").unlink()
+        with zipfile.ZipFile(self.root / "instruction.docx", "w") as doc:
+            doc.writestr("word/document.xml", '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">专家原稿</w:t>')
+        self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "base")
+        base = self.git("rev-parse", "HEAD")
+        self.report()
+        engine = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, str(engine / "scripts/check_pr.py"), base, "HEAD"], cwd=self.repo, check=True)
+        output = self.repo / "report.json"
+        subprocess.run([sys.executable, "-m", "scripts.inspect_materials", str(self.repo), base, str(output)],
+                       cwd=engine, check=True)
+        report = json.loads(output.read_text())
+        self.assertEqual(report["task"], "tasks/physical-sciences/astronomy/orbit")
+        self.assertEqual(report["issues"], [])
+        self.assertEqual(report["sources"]["instruction.docx"]["excerpt"], "专家原稿")
+
+    def test_build_config_does_not_change_reviewed_material_version(self):
+        original = self.report()
+        self.write("environment/Dockerfile", "FROM scratch")
+        self.assertEqual(self.report()["tree"], original["tree"])
+        self.write("solution/solve.sh", "echo 3")
+        updated = self.report()
+        self.assertNotEqual(updated["tree"], original["tree"])
+        self.assertIn("solution/solve.sh", updated["sources"])
+
     def test_optional_tools_and_non_executable_description(self):
         self.write("tools/mcp.md", "接口说明")
         self.assertIn("最小调用示例", " ".join(self.report()["issues"]))
 
     def test_downloaded_sample_is_parsed(self):
-        urls = data_urls("proposal.md", "## 数据集\nhttps://science.example/orbit.csv\n## 参考文献\nhttps://example.org")
+        urls = data_urls("instruction.md", "## 数据集\nhttps://science.example/orbit.csv\n## 参考文献\nhttps://example.org")
         self.assertEqual(urls, ["https://science.example/orbit.csv"])
         response = MagicMock()
         response.status, response.headers = 200, {}
