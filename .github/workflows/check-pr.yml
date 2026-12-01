@@ -17,7 +17,55 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Test proposal decisions
         run: uv run --locked python -m unittest discover -s tests
-      - name: Validate changes in the PR merge result
+      # A proposal can contain the expert's instructions, data, and tools before
+      # there is a Harbor package. Export a directory only for a validated package.
+      - name: Validate changed task files
+        id: package
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: uv run --locked python scripts/check_pr.py "$BASE" HEAD
+        run: |
+          task_dir=$(uv run --locked python scripts/check_pr.py "$BASE" HEAD)
+          echo "task_dir=$task_dir" >> "$GITHUB_OUTPUT"
+
+      # Read the checks from the PR base and apply them to the proposed task.
+      - name: Check out package checks
+        if: steps.package.outputs.task_dir != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted-checks
+          sparse-checkout: ci_checks
+          persist-credentials: false
+
+      - name: Run task package static checks
+        if: steps.package.outputs.task_dir != ''
+        env:
+          TASK_DIR: ${{ steps.package.outputs.task_dir }}
+          PYTHONSAFEPATH: "1"
+        run: |
+          # The TOML checks call python3. Use the environment prepared by uv.
+          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
+          checks=(
+            check-separate-verifier.sh
+            check-dockerfile-platform.sh
+            check-nproc.sh
+            check-dockerfile-references.sh
+            check-compose-host-binds.sh
+            check-verifier-tooling-baked.sh
+            check-trial-network-fetch.sh
+            check-pip-pinning.sh
+          )
+
+          # Run every check so the author can fix all failures in one revision.
+          failed=0
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            if bash "trusted-checks/ci_checks/$check" "$TASK_DIR"; then
+              echo "- PASS $check" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- FAIL $check" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

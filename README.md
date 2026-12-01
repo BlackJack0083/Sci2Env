@@ -110,4 +110,12 @@ uv sync --locked
 uv run --locked python scripts/check_pr.py origin/main HEAD
 ```
 
-输入的两个提交分别是比较基线和待检版本，工作区需检出待检版本。材料预检使用独立只读 job、固定提交并隔离试跑；回写 job 仅执行默认分支代码；静态检查使用只读权限，不运行题目提交的 Dockerfile、solution 或 verifier。
+`check_pr.py` 校验变更目录和必需文件。纯提案校验通过后没有输出。变更包含 `task.toml`、`environment/Dockerfile`、`tests/Dockerfile` 之一，或任务已有 `task.toml` 时，脚本要求任务包文件齐全，并输出任务目录。
+
+[PR 工作流](.github/workflows/check-pr.yml) 将这个目录传给八个 Shell 检查，逐项记录结果。在本地复现某一项时，把输出的目录作为参数，例如：
+
+```sh
+bash ci_checks/check-separate-verifier.sh tasks/physical-sciences/astronomy/orbit
+```
+
+材料预检使用独立只读 job、固定提交并隔离试跑；回写 job 仅执行默认分支代码；静态检查使用只读权限，不运行题目提交的 Dockerfile、solution 或 verifier。

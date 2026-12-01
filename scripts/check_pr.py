@@ -9,20 +9,10 @@ if __package__:
     from .task_layout import DRAFTS, PACKAGE_FILES, TASK_FILE
 else:
     from task_layout import DRAFTS, PACKAGE_FILES, TASK_FILE
-CHECKS = (
-    "check-separate-verifier.sh",
-    "check-dockerfile-platform.sh",
-    "check-nproc.sh",
-    "check-dockerfile-references.sh",
-    "check-compose-host-binds.sh",
-    "check-verifier-tooling-baked.sh",
-    "check-trial-network-fetch.sh",
-    "check-pip-pinning.sh",
-)
 
 
-def check_changes(base: str, head: str) -> None:
-    """Validate files in the checked-out head relative to its base."""
+def check_changes(base: str, head: str) -> Path | None:
+    """Validate changed task files and return the package directory, if present."""
     changed = subprocess.check_output(
         ["git", "diff", "--no-renames", "--name-only", "-z", base, head, "--",
          "tasks/"]
@@ -51,8 +41,8 @@ def check_changes(base: str, head: str) -> None:
         for name in required:
             if not (task / name).is_file():
                 raise SystemExit(f"Missing {task / name}")
-        for check in CHECKS:
-            subprocess.run(["bash", f"ci_checks/{check}", str(task)], check=True)
+        return task
+    return None
 
 
 if __name__ == "__main__":
@@ -60,4 +50,6 @@ if __name__ == "__main__":
     parser.add_argument("base")
     parser.add_argument("head")
     args = parser.parse_args()
-    check_changes(args.base, args.head)
+    package = check_changes(args.base, args.head)
+    if package is not None:
+        print(package)
