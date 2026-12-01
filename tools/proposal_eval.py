@@ -1,11 +1,14 @@
 """Compare the production Node 1 judge against labeled material reports."""
 
+import sys
 import argparse
 import hashlib
 import json
 from pathlib import Path
 
-from scripts.proposal_feedback import CRITERIA, assess, judge_identity
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+
+from proposal_feedback import CRITERIA, assess, judge_identity
 
 
 CASES = Path(__file__).resolve().parents[1] / "tests/fixtures/proposal-eval.json"

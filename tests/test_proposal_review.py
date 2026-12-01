@@ -1,5 +1,6 @@
 """Exercise proposal review events from first upload through revision and human approval."""
 
+import sys
 import hashlib
 from pathlib import Path
 import base64
@@ -9,8 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scripts.proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
-from scripts.proposal_review import evaluate, process, publish, records
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+
+from proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
+from proposal_review import evaluate, process, publish, records
 
 
 class ProposalEventsTest(unittest.TestCase):
@@ -28,10 +31,10 @@ class ProposalEventsTest(unittest.TestCase):
                   "SCI2ENV_MODEL_URL": "https://gateway.example/v1/chat/completions",
                   "SCI2ENV_MODEL": "lab-model"}
         self.enter(patch.dict(os.environ, config, clear=True))
-        self.enter(patch("scripts.proposal_review.api", side_effect=self.api))
+        self.enter(patch("proposal_review.api", side_effect=self.api))
         self.issues = []
-        self.enter(patch("scripts.proposal_review.material_report", side_effect=self.report))
-        self.model = self.enter(patch("scripts.proposal_review.feedback", return_value=(True, "已检查材料")))
+        self.enter(patch("proposal_review.material_report", side_effect=self.report))
+        self.model = self.enter(patch("proposal_review.feedback", return_value=(True, "已检查材料")))
 
     def report(self):
         return {"task": self.task, "head": self.head, "sources": {
@@ -319,7 +322,7 @@ class FeedbackGatewayTest(unittest.TestCase):
         gateway.__enter__.return_value.read.return_value = json.dumps(
             {"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
         with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback", "SCI2ENV_MODEL": "lab-model"}), \
-                patch("scripts.proposal_feedback.urlopen", return_value=gateway) as send:
+                patch("proposal_feedback.urlopen", return_value=gateway) as send:
             passed, comment = feedback(self.report)
         self.assertIn(science, comment)
         return passed, json.loads(send.call_args.args[0].data)

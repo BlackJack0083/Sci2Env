@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 
-RUBRICS = Path(__file__).resolve().parents[1] / "rubrics"
+RUBRICS = Path(__file__).resolve().parents[2] / "rubrics"
 INSTRUCTION = "\n\n".join((RUBRICS / name).read_text(encoding="utf-8") for name in
                           ("proposal-materials.md", "task-proposal.md"))
 CRITERIA = {"reference": "专家参考方法与评分依据", "data": "科研数据",

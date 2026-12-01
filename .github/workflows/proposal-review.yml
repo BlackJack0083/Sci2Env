@@ -98,7 +98,7 @@ jobs:
           SCI2ENV_DATA_HOSTS: ${{ vars.SCI2ENV_DATA_HOSTS }}
           SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
         working-directory: engine
-        run: python3 -m scripts.inspect_materials ../snapshot "$BASE" ../materials.json
+        run: python3 .github/scripts/inspect_materials.py ../snapshot "$BASE" ../materials.json
       # 两个作业使用不同的 runner。用本次 run 的 artifact 传递 materials.json，
       # 让后面的模型审核能引用文件路径、抽样结果和阻塞原因。
       - uses: actions/upload-artifact@v4
@@ -161,7 +161,7 @@ jobs:
           SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
           SCI2ENV_MODEL_KEY: ${{ needs.check-trigger.outputs.route == 'review' && secrets.SCI2ENV_MODEL_KEY || '' }}
-        run: uv run --locked python -m scripts.proposal_review evaluate
+        run: uv run --locked python .github/scripts/proposal_review.py evaluate
       # 模型调用失败时，evaluate 会留下故障说明再报错，所以失败也要进入发布步骤。
       # publish 会重查 PR：如果专家在模型审核期间推送了新提交，就丢弃旧结果。
       # 仍是同一版时才发布评论，保留历史记录供后续核对送审版本和评审人。
@@ -170,4 +170,4 @@ jobs:
           !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --locked python -m scripts.proposal_review publish
+        run: uv run --locked python .github/scripts/proposal_review.py publish

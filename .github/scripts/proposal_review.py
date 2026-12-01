@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from .inspect_materials import DRAFTS, PACKAGE_FILES, TASK_FILE
-from .proposal_feedback import feedback, judge_identity
+from inspect_materials import DRAFTS, PACKAGE_FILES, TASK_FILE
+from proposal_feedback import feedback, judge_identity
 
 
 MARKER = "<!-- sci2env-proposal "

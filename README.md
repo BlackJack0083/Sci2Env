@@ -76,6 +76,8 @@ Node 1 从以专家账号创建的 PR 开始，到某一版科研材料具备人
 
 后两个斜线命令为预留入口。提案批准只记录科学提案的裁决。当前 CI 绿色只表示所列文件与静态检查通过。
 
+PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 [提案审核 workflow](.github/workflows/proposal-review.yml) 调用。任务包的 Shell 静态检查位于 [`ci_checks/`](ci_checks)，供研究人员手动校准审核 Agent 的工具位于 [`tools/`](tools)。
+
 ## 借鉴 Terminal-Bench-Science
 
 上游基线为 [3a89611](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c)。八份原样引入的检查脚本和上游许可证见 [ci_checks](ci_checks)。项目启用独立 verifier 镜像，此要求在任务实现阶段检查。

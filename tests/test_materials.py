@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 import zipfile
 
-from scripts.inspect_materials import data_sample, data_urls, inspect, probe_url, tool_example
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+
+from inspect_materials import data_sample, data_urls, inspect, probe_url, tool_example
 
 
 class MaterialsTest(unittest.TestCase):
@@ -60,7 +62,7 @@ class MaterialsTest(unittest.TestCase):
         self.report()
         engine = Path(__file__).resolve().parents[1]
         output = self.repo / "report.json"
-        subprocess.run([sys.executable, "-m", "scripts.inspect_materials", str(self.repo), base, str(output)],
+        subprocess.run([sys.executable, str(engine / ".github/scripts/inspect_materials.py"), str(self.repo), base, str(output)],
                        cwd=engine, check=True)
         report = json.loads(output.read_text())
         self.assertEqual(report["task"], "tasks/physical-sciences/astronomy/orbit")
@@ -97,7 +99,7 @@ class MaterialsTest(unittest.TestCase):
         response.read.return_value = b"time,flux\n0,3\n"
         opener = MagicMock()
         opener.open.return_value.__enter__.return_value = response
-        with patch("scripts.inspect_materials.build_opener", return_value=opener):
+        with patch("inspect_materials.build_opener", return_value=opener):
             summary = probe_url(urls[0], {"science.example"})
         self.assertIn("time, flux", summary)
         self.assertIn("SHA256", summary)
@@ -117,7 +119,7 @@ class MaterialsTest(unittest.TestCase):
 
     def test_tool_failure_is_returned(self):
         self.write("tools/smoke.sh", "exit 1")
-        with patch("scripts.inspect_materials.smoke", side_effect=ValueError("退出码 1")):
+        with patch("inspect_materials.smoke", side_effect=ValueError("退出码 1")):
             self.assertIn("退出码 1", " ".join(self.report()["issues"]))
 
     def test_private_links_and_symlinks(self):

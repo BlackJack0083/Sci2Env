@@ -1,8 +1,12 @@
 """Verify the proposal calibration cases and classification diagnostics."""
 
+import sys
+from pathlib import Path
 import unittest
 
-from scripts.proposal_feedback import Assessment
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+
+from proposal_feedback import Assessment
 from tools.proposal_eval import CASES, evaluate, load_cases
 
 
