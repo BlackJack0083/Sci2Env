@@ -1,25 +1,11 @@
 [project]
-name = "science-env"
+name = "sci2env"
 version = "0.1.0"
-description = "Expert scientific environment workbench"
-requires-python = ">=3.10,<3.13"
-dependencies = [
-    "fastapi>=0.115,<0.120",
-    "uvicorn>=0.32,<0.36",
-    "sqlalchemy>=2.0,<2.1",
-    "python-multipart>=0.0.20,<0.1",
-    "pyarrow>=17,<23",
-    "httpx>=0.27,<0.29",
-]
-
-[dependency-groups]
-dev = [
-    "pytest>=8,<9",
-]
-
-[tool.pytest.ini_options]
-pythonpath = ["."]
+description = "GitHub Actions for expert-authored scientific environments"
+requires-python = ">=3.10"
+dependencies = ["tomli>=2,<3; python_version < '3.11'"]
 
 [[tool.uv.index]]
+name = "pypi"
 url = "https://pypi.org/simple"
 default = true

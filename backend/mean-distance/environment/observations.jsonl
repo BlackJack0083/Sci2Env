@@ -1,3 +1,0 @@
-{"id": "obs-1", "source": "synthetic-series-a", "split": "train", "unit": "mm", "value": 1}
-{"id": "obs-2", "source": "synthetic-series-a", "split": "train", "unit": "mm", "value": 3}
-{"id": "obs-3", "source": "synthetic-series-a", "split": "train", "unit": "mm", "value": 5}

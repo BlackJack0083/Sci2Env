@@ -1,0 +1,23 @@
+name: Proposal and package checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Test proposal decisions
+        run: uv run --locked python -m unittest discover -s tests
+      - name: Validate changes in the PR merge result
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: uv run --locked python scripts/check_pr.py "$BASE" HEAD
