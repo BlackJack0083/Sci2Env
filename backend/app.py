@@ -16,9 +16,11 @@ from sqlalchemy import select
 
 from . import advisor, execution
 from .contracts import describe_tool
+from .workspace import router as workspace_router
 from .storage import ROOT, assets, engine, events, tasks, write
 
 app = FastAPI(title="科研环境工作台", version="0.1.0")
+app.include_router(workspace_router)
 Role = Literal["工程人员", "专家", "领域评审", "技术评审", "维护者"]
 EDITABLE = {"draft", "revise"}
 
@@ -29,6 +31,7 @@ class Draft(BaseModel):
     question: str = ""
     method: str = ""
     rubric: str = ""
+    resources: str | None = None
 
 
 class Command(BaseModel):
@@ -109,7 +112,7 @@ def create(draft: Draft):
         version=1,
         state="draft",
         rev=0,
-        draft=draft.model_dump(),
+        draft=draft.model_dump(exclude_none=True),
         candidate=None,
         runs=[],
         votes=[],
@@ -136,8 +139,9 @@ def save_draft(task_id: str, draft: Draft, version: int, role: Role):
         task = get_task(db, task_id, version)
         if role != "专家" or task["state"] not in EDITABLE:
             raise HTTPException(409, "当前身份或状态不可编辑草稿")
-        task["draft"] = draft.model_dump()
+        task["draft"] = draft.model_dump(exclude_none=True)
         persist(db, task)
+        record(db, task, role, "保存草稿")
     return task
 
 
@@ -249,6 +253,7 @@ def upload(
                 os.link(tmp.name, dst)
             db.execute(assets.insert().values(**item))
             persist(db, task)
+            record(db, task, role, "上传材料", item["name"])
     return item
 
 
@@ -428,15 +433,27 @@ def export(task_id: str):
     )
 
 
-@app.get("/api/tasks/{task_id}/training-index")
-def training_index(task_id: str):
-    """Download the Parquet row from the same immutable internal snapshot."""
+def registered_snapshot(task_id: str) -> Path:
     from .snapshot import publish
 
     try:
-        snapshot = publish(task_id, ROOT / "snapshots")
+        return publish(task_id, ROOT / "snapshots")
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
+
+
+@app.get("/api/tasks/{task_id}/manifest")
+def manifest(task_id: str):
+    """Serve the manifest belonging to this registered environment."""
+    return FileResponse(
+        registered_snapshot(task_id) / "manifest.json", media_type="application/json"
+    )
+
+
+@app.get("/api/tasks/{task_id}/training-index")
+def training_index(task_id: str):
+    """Download the Parquet row from the same immutable internal snapshot."""
+    snapshot = registered_snapshot(task_id)
     return FileResponse(
         snapshot / "training/index.parquet",
         filename=f"{task_id}-{snapshot.name[:12]}.parquet",
@@ -463,3 +480,30 @@ def verify_container(task_id: str, cmd: Command):
         raise HTTPException(
             503, "容器验证失败，请刷新查看事件，并核对服务端构建日志"
         ) from error
+
+
+@app.get("/api/tasks/{task_id}/files")
+def candidate_files(task_id: str, commit: str, path: str | None = None):
+    """Inspect a tracked text file from the current candidate's exact Git tree."""
+    with engine.connect() as db:
+        candidate = get_task(db, task_id)["candidate"]
+    if not candidate or candidate["commit"] != commit:
+        raise HTTPException(409, "候选版本已变更，请刷新任务")
+    repo = ROOT / "candidates" / task_id / commit
+    tree = f"{commit}:workspace/{task_id}"
+    result = subprocess.check_output(
+        ["git", "-C", repo, "ls-tree", "-rz", "--name-only", tree]
+    )
+    names = [name.decode() for name in result.split(b"\0") if name]
+    if path is None:
+        return {"files": names}
+    if path not in names:
+        raise HTTPException(404, "候选中没有此文件")
+    obj = f"{tree}/{path}"
+    if int(execution.git(repo, "cat-file", "-s", obj)) > 65536:
+        return {"text": None}
+    raw = subprocess.check_output(["git", "-C", repo, "show", obj])
+    try:
+        return {"text": raw.decode()}
+    except UnicodeDecodeError:
+        return {"text": None}

@@ -203,3 +203,31 @@ def test_sandbox_failure_preserves_candidate(client, monkeypatch):
     )
     assert "sandbox" not in flow.task["candidate"]
     assert flow.task["history"][-1]["action"] == "容器验证失败"
+
+
+def test_workbench_projections_and_source_reader(client):
+    flow = Workflow(client, {**execution.SAMPLE, "resources": "CPU 1 核"})
+    flow.approve()
+    summary = next(
+        row
+        for row in client.get("/api/workspace").json()["tasks"]
+        if row["id"] == flow.task["id"]
+    )
+    assert summary["resources"] == "CPU 1 核" and summary["state"] == "confirm"
+    commit = flow.task["candidate"]["commit"]
+    url = flow.path + "/files"
+    assert "tests/test.sh" in client.get(url, params={"commit": commit}).json()["files"]
+    assert (
+        "reward"
+        in client.get(url, params={"commit": commit, "path": "tests/test.sh"}).json()[
+            "text"
+        ]
+    )
+    assert (
+        client.get(
+            url, params={"commit": commit, "path": "../proposal.json"}
+        ).status_code
+        == 404
+    )
+    assert client.get(url, params={"commit": "outdated"}).status_code == 409
+    assert client.get(flow.path + "/manifest").status_code == 409
