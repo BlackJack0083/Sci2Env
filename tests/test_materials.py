@@ -77,6 +77,15 @@ class MaterialsTest(unittest.TestCase):
         self.assertNotEqual(updated["tree"], original["tree"])
         self.assertIn("solution/solve.sh", updated["sources"])
 
+    def test_review_committed_input_expected_output_and_grading_reference(self):
+        self.write("solution/expected/result.csv", "period_days\n2.5\n")
+        self.write("tests/reference/measured.csv", "period_days\n2.5\n")
+        self.write("instruction.md", "Read `data/missing.csv` and return period_days.")
+        report = self.report()
+        self.assertEqual(report["sources"]["solution/expected/result.csv"]["role"], "expected")
+        self.assertEqual(report["sources"]["tests/reference/measured.csv"]["role"], "reference")
+        self.assertTrue(any("data/missing.csv" in issue for issue in report["issues"]))
+
     def test_optional_tools_and_non_executable_description(self):
         self.write("tools/mcp.md", "接口说明")
         self.assertIn("最小调用示例", " ".join(self.report()["issues"]))

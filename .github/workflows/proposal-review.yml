@@ -1,20 +1,71 @@
-name: Draft proposal intake and human review
+name: Draft proposal and human review
+
+# 上游已创建含专家材料的 Draft PR，本工作流从 GitHub 事件开始。
+# Node 1 审材料；Node 2 处理获派评审人的版本化评论。两个入口共用同一份 PR 历史。
 on:
   pull_request_target:
     types: [opened, reopened, converted_to_draft, synchronize]
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 已创建的 Draft PR 编号
+        required: true
+        type: number
 
-permissions:
-  contents: read
-  issues: write
-  pull-requests: read
+permissions: {}
 
 jobs:
-  inspect:
+  # 先剔除普通评论、非 Draft 和其他目标分支，再解析当前版本。
+  # 人工调度使用默认分支的代码。评论者是否为获派评审人由裁决步骤根据最新送审记录判断。
+  check-trigger:
     if: >-
-      github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '/approve ') ||
+        startsWith(github.event.comment.body, '/revise ') ||
+        startsWith(github.event.comment.body, '/decline ')))
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      route: ${{ steps.resolve.outputs.route }}
+      number: ${{ steps.resolve.outputs.number }}
+      head: ${{ steps.resolve.outputs.head }}
+      base: ${{ steps.resolve.outputs.base }}
+    steps:
+      - name: Resolve open draft and pin revision
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+          if ! jq -e --arg branch "$DEFAULT_BRANCH" --arg head "$EVENT_HEAD" \
+            '.state == "open" and .draft and .base.ref == $branch and ($head == "" or .head.sha == $head)' \
+            <<< "$pr" >/dev/null; then
+            echo "PR is no longer an eligible draft at this revision."
+            exit 0
+          fi
+          route=review
+          if [[ "$GITHUB_EVENT_NAME" == "issue_comment" ]]; then route=decision; fi
+          {
+            echo "route=$route"
+            echo "number=$NUMBER"
+            jq -r '"head=" + .head.sha, "base=" + .base.sha' <<< "$pr"
+          } >> "$GITHUB_OUTPUT"
+
+  # 材料目录是待审输入。使用默认分支的检查程序，独立检出已固定的提交。
+  # 工具样例只在受限 Docker 中试跑。本作业没有模型密钥和 PR 写权限。
+  inspect:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.route == 'review'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -28,12 +79,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: snapshot
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.check-trigger.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
       - name: Inspect scientific materials at the submitted commit
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ needs.check-trigger.outputs.base }}
           SCI2ENV_DATA_HOSTS: ${{ vars.SCI2ENV_DATA_HOSTS }}
           SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
         working-directory: engine
@@ -44,39 +95,55 @@ jobs:
           path: materials.json
           retention-days: 1
           overwrite: true
+
+  # 同一 PR 串行处理，防止两个事件同时分派。人工裁决跳过 inspect 和模型调用。
   proposal:
-    needs: inspect
+    needs: [check-trigger, inspect]
     if: >-
-      always() && !cancelled() && ((needs.inspect.result == 'success' && github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
-       github.event.pull_request.base.ref == github.event.repository.default_branch) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       (startsWith(github.event.comment.body, '/approve ') ||
-        startsWith(github.event.comment.body, '/revise ') ||
-        startsWith(github.event.comment.body, '/decline '))))
+      always() && !cancelled() && needs.check-trigger.result == 'success' &&
+      (needs.check-trigger.outputs.route == 'decision' ||
+       (needs.check-trigger.outputs.route == 'review' &&
+        (needs.inspect.result == 'success' || needs.inspect.result == 'failure')))
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
     concurrency:
-      group: proposal-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: proposal-review-${{ needs.check-trigger.outputs.number }}
       queue: max
+    env:
+      PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
+      REVIEW_HEAD: ${{ needs.check-trigger.outputs.head }}
     steps:
-      # Never check out the PR head or execute submitted files in this credentialed job.
+      # 发布作业只检出默认分支。下载的报告作为数据传给审核器。
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'pull_request_target'
+        if: needs.inspect.result == 'success'
         with:
           name: proposal-materials-${{ github.run_id }}
           path: report
       - uses: astral-sh/setup-uv@v6
-      - name: Process proposal event
+      - name: Evaluate proposal or validate human decision
+        id: evaluate
         env:
           GH_TOKEN: ${{ github.token }}
+          INSPECT_RESULT: ${{ needs.inspect.result }}
           SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
           SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
           SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
-          SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
-        run: uv run --locked python -m scripts.proposal_review
+          SCI2ENV_MODEL_KEY: ${{ needs.check-trigger.outputs.route == 'review' && secrets.SCI2ENV_MODEL_KEY || '' }}
+        run: uv run --locked python -m scripts.proposal_review evaluate
+      # 预检作业失败或模型不可用时也发布失败提示。发布前重查版本，过期结果不能冒充新版意见。
+      - name: Format and post comment
+        if: >-
+          !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m scripts.proposal_review publish

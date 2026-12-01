@@ -5,12 +5,13 @@ from pathlib import Path
 import base64
 import json
 import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from scripts.proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
 from scripts.task_layout import material_version
-from scripts.proposal_review import process, records
+from scripts.proposal_review import evaluate, process, publish, records
 
 
 class ProposalEventsTest(unittest.TestCase):
@@ -240,6 +241,47 @@ class ProposalEventsTest(unittest.TestCase):
         self.model.side_effect = None
         self.event("reopened")
         self.assertEqual(self.states()[-1], "submitted")
+
+    def staged(self, fail=False, change_head=False):
+        event = {"repository": {"private": True, "default_branch": "main"}, "inputs": {"pr_number": "1"}}
+        head = self.head
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "comments.json"
+            previous = list(self.comments)
+            if fail:
+                with self.assertRaises(RuntimeError):
+                    evaluate(event, "repos/example/science", 1, head, output)
+            else:
+                evaluate(event, "repos/example/science", 1, head, output)
+            self.assertEqual(self.comments, previous)
+            if change_head:
+                self.head = "f" * 40
+            publish(event, "repos/example/science", 1, head, output)
+
+    def test_manual_retry_then_publish_preserves_the_assignment(self):
+        self.model.return_value = False, "请补充"
+        self.event("opened")
+        self.model.return_value = True, "已核验"
+        self.staged()
+        self.staged()
+        self.assertEqual(self.states(), ["registered", "needs-materials", "registered", "feedback", "submitted"])
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_stale_result_does_not_post(self):
+        self.staged(change_head=True)
+        self.assertEqual(self.comments, [])
+
+    def test_preflight_failure_is_visible_and_does_not_call_model(self):
+        with patch.dict(os.environ, {"INSPECT_RESULT": "failure"}):
+            self.staged()
+        self.assertEqual(self.states(), ["inspection-error"])
+        self.model.assert_not_called()
+
+    def test_model_failure_is_published(self):
+        self.model.side_effect = OSError("unavailable")
+        self.staged(fail=True)
+        self.assertEqual(self.states(), ["registered", "feedback-error"])
+        self.assertIn("暂时无法完成审核", self.comments[-1]["body"])
 
 
 class FeedbackGatewayTest(unittest.TestCase):

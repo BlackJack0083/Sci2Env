@@ -2,48 +2,18 @@
 
 用一条 Draft PR 把专家原创的科研提案迭代成可验证的 Harbor 任务。GitHub Actions 负责协作和检查，Python 工具使用 uv 管理。
 
-## 从专家表单到初始 Draft PR
+## 审核入口
 
-1. 专家在上游表单填写科学问题、输入数据、依赖工具、预期产出和难点，并提供原稿、附件或数据引用。
-2. 上游团队负责表单。收到表单提交后，Sci2Env 侧负责自动将原稿和附件整理到 `tasks/<domain>/<field>/<task-name>/`，保留文件名和相对引用，并以填表专家本人授权的 GitHub 身份向默认分支创建 Draft PR。每道题对应一条 PR，PR 作者是该专家。
-3. Sci2Env 从 Draft PR 事件开始工作。Node 1 按提交版本读取任务文件，进行材料预检和 Agent 自检，在 PR 中指出需补齐的内容。补充材料推送到同一分支后自动复检。
-4. 材料就绪后，系统按目录中的 `<field>` 通知独立评审人。获派者按评论中的版本指令回复 `/approve`、`/revise` 或 `/decline` 并写明理由。
-5. 获批后在原任务目录继续实现 Harbor 包。实现阶段加入 `task.toml`、Dockerfile 和可运行的解题及评测脚本，再运行包检查和验收。
+Sci2Env 接收已经创建、目标为默认分支的 Draft PR。上游负责接收表单、整理专家材料，并以专家的 GitHub 身份创建 PR。仓库交接输入是一条 PR，其中包含一道题的 `tasks/<domain>/<field>/<task-name>/` 目录。
 
-表单提交处理程序可调用 `scripts.form_intake` 整理材料并建 PR，随后由 GitHub Actions 接手。上游表单回调、专家登录授权和附件交付需与表单团队联调。
+1. `check-trigger` 核对 PR 状态、目标分支和提交，区分材料审核与人工裁决。专家推送修订后，GitHub 自动触发新一轮预检。
+2. `inspect` 只读检查该版本的材料，生成 `materials.json`。可信脚本来自默认分支，提交的工具样例在隔离容器内执行。
+3. `proposal` 读取既有评审记录，按需调用 Review Agent。`Format and post comment` 步骤发布版本、审核意见和送审通知。相同材料的重复事件复用本轮结论，历史版本留在原 PR。
+4. 获派评审人按送审评论中的版本回复 `/approve`、`/revise` 或 `/decline`，下一行写理由。人工裁决走评论路径，不调用模型。
+
+维护者可在 Actions 的 **Draft proposal and human review → Run workflow** 中从默认分支运行，填写 `pr_number` 重新检查指定 Draft PR。此入口可重试网关失败或重新评估仍待补材料的初稿；同一版已分派或已有人工裁决的记录会保留。
 
 Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 Draft PR。改 rubric 或模型配置后，在下一次有效的 Draft PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
-
-### 表单系统如何交接一次提交
-
-适配器的输入是一次提交专属的目录，含 `form.json` 与 `uploads/`。表单团队可在回调中把实际字段转换为下例结构。文本保留专家原文，上传项指定科研用途；程序据此计算 Git 路径。只有已有答案或附件才写入任务目录。
-
-```json
-{
-  "domain": "earth-sciences",
-  "field": "geosciences",
-  "task": "river-cutoff-catalogue",
-  "text": {
-    "instruction": "根据年度水体图，输出裁弯事件目录 cutoff_events.csv。",
-    "environment": "Python 3.12，需读取 NPZ 数组。",
-    "solution": "逐年定位新河道形成及旧河弯弃用的时间。",
-    "verification": "按事件的一对一时空匹配计算 F1。"
-  },
-  "attachments": [
-    {"role": "data", "upload": "file-01", "name": "index.csv"},
-    {"role": "reference", "upload": "file-02", "name": "events.csv"}
-  ]
-}
-```
-
-可选文本字段还有 `downloads`（写入 `data/download.md`）和 `hint`。附件的 role 支持 `instruction`（Markdown/Word 原稿）、`data`、`tool`、`solution`、`expected`、`test`、`reference`、`provenance`、`evidence`。`upload` 相对于该提交的 `uploads/`，`name` 可包含用途目录内的子目录。超过 100 MiB 的单文件使用下载清单。Shell 脚本保留可执行用途，其他 CLI 可指定 `"executable": true`。
-
-```sh
-uv run --locked python -m scripts.form_intake form.json --output ./preview
-uv run --locked python -m scripts.form_intake form.json --publish BlackJack0083/Sci2Env --expert LOGIN
-```
-
-发布命令由表单集成程序运行，`LOGIN` 取自已认证的专家会话。通过环境变量 `SCI2ENV_EXPERT_TOKEN` 注入该专家的 GitHub 用户访问令牌。发布前查询 GitHub 当前用户并核对登录名。此版本在目标仓库创建分支，需要专家具备相应的仓库访问权，用户令牌具有 Contents 和 Pull requests 写权限。令牌仅用于 GitHub 请求。相同初稿重试会复用已有分支和 PR；内容冲突时停止，后续修订提交到现有 PR 分支。
 
 ### 维护者配置
 
