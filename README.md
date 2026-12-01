@@ -92,6 +92,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。Node 2 使用学科与领域后备名单。技术评审、终审与基础设施负责人预留给后续工作流 |
 | `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。Harbor 试跑和 Hub 上传仍待接入 |
+| [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。目前尚无试跑 workflow 调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 是提案审核支持的网关，上游组合 Action 尚未定义它的路由。 |
 | `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 参考只读执行与可信结果回写分离的思路。待确定 Lab 构建、沙箱、模型网关与费用额度后接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 
