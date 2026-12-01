@@ -167,6 +167,21 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("created", "scientist", command=f"/approve {self.head}\nOK")
         self.assertNotIn("approved", self.states())
 
+    def test_repository_configuration_drives_scientific_and_human_review(self):
+        for key in ("SCI2ENV_REVIEWERS_BY_FIELD", "SCI2ENV_MODEL_URL", "SCI2ENV_MODEL"):
+            del os.environ[key]
+        model = {"endpoint": "https://gateway.example/v1/chat/completions",
+                 "model": "configured-model", "model_revision": "v2"}
+        reviewers = {"reviewers_by_field": {"astronomy": ["author"]},
+                     "reviewers_domain_backup": ["backup-reviewer"]}
+        with patch("proposal_feedback.LLM_CONFIG", model), patch("proposal_review.REVIEWER_POOL", reviewers):
+            self.event("opened")
+            record = list(records(self.comments))[-1]
+            self.assertEqual(record["judge"]["model"], "configured-model")
+            self.assertEqual(record["reviewer"], "backup-reviewer")
+            self.event("created", "backup-reviewer", command=f"/approve {self.head}\nVerified.")
+            self.assertEqual(self.states()[-1], "approved")
+
     def test_no_independent_reviewer(self):
         os.environ["SCI2ENV_REVIEWERS_BY_FIELD"] = '{"astronomy":["author"]}'
         self.event("opened")
@@ -197,6 +212,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("synchronize")
         self.assertNotIn("submitted", self.states())
         self.private = True
+        self.enter(patch("proposal_feedback.LLM_CONFIG", {"model": "", "endpoint": "", "model_revision": ""}))
         del os.environ["SCI2ENV_MODEL_URL"], os.environ["SCI2ENV_MODEL"]
         self.event("synchronize")
         self.model.assert_not_called()

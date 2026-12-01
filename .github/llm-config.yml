@@ -1,0 +1,6 @@
+# Node 1's scientific proposal review and the local rubric evaluation use the
+# same Chat Completions endpoint. The credential is the SCI2ENV_MODEL_KEY secret.
+proposal_review:
+  model: ""
+  endpoint: ""  # Full URL including /chat/completions.
+  model_revision: ""  # Set when a gateway alias changes its underlying deployment.

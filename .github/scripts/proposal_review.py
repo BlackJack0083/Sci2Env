@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import subprocess
 
+import yaml
+
 from inspect_materials import DRAFTS, PACKAGE_FILES, TASK_FILE
-from proposal_feedback import feedback, judge_identity
+from proposal_feedback import feedback, judge_identity, review_model
 
 
+REVIEWER_POOL = yaml.safe_load((Path(__file__).resolve().parents[1] / "reviewer-pool.yml").read_text())
 MARKER = "<!-- sci2env-proposal "
 VERDICTS = {"/approve": "approved", "/revise": "revision-requested", "/decline": "declined"}
 
@@ -45,13 +48,20 @@ def post(endpoint, message, record=None):
     api(endpoint, "-f", f"body={message}")
 
 
-def reviewer_pool(task):
+def reviewer_pool(task, author):
+    """Return eligible domain reviewers, falling back to the domain backup pool."""
     field = task.split("/")[2]
-    by_field = json.loads(os.environ.get("SCI2ENV_REVIEWERS_BY_FIELD") or "{}")
-    pools = {key.casefold(): value for key, value in by_field.items()}
-    names = pools.get(field, pools.get("*", [])) if pools else (
-        os.environ.get("SCI2ENV_REVIEWERS", "").replace(",", " ").split())
-    return sorted({name.lower() for name in names})
+    legacy_fields = json.loads(os.environ.get("SCI2ENV_REVIEWERS_BY_FIELD") or "{}")
+    legacy_names = os.environ.get("SCI2ENV_REVIEWERS", "").replace(",", " ").split()
+    if legacy_fields or legacy_names:
+        pools = {key.casefold(): value for key, value in legacy_fields.items()}
+        names = pools.get(field, pools.get("*", [])) if pools else legacy_names
+        return sorted({name.lower() for name in names} - {author})
+    for names in (REVIEWER_POOL["reviewers_by_field"].get(field, []), REVIEWER_POOL["reviewers_domain_backup"]):
+        eligible = {name.lower() for name in names} - {author}
+        if eligible:
+            return sorted(eligible)
+    return []
 
 
 def decision_ref(record):
@@ -113,7 +123,8 @@ def self_check(endpoint, revision, seen, allow_model, report, emit):
         emit(endpoint, "请填写专家原稿；提交新版本后会自动重新检查。")
         return False
     issues = report["issues"]
-    if not allow_model or not os.environ.get("SCI2ENV_MODEL_URL") or not os.environ.get("SCI2ENV_MODEL"):
+    config = review_model()
+    if not allow_model or not config["endpoint"] or not config["model"]:
         if "pending-model" not in seen:
             notes = "\n".join("    " + issue for issue in issues)
             emit(endpoint, f"材料预检完成。本次模型未获授权或配置不全，暂不能进入人工审核。\n\n{notes}",
@@ -172,7 +183,7 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
             return
         if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
             return emit(endpoint, "材料或审核配置已变更，请等待新版材料检查和自动分派。")
-        return decide(endpoint, event, review, task, author, reviewer_pool(task), emit)
+        return decide(endpoint, event, review, task, author, reviewer_pool(task, author), emit)
     if inspection_failed:
         if not any(r["state"] == "inspection-error" and r.get("head") == head for r in cycle):
             emit(endpoint, f"提交 `{head}` 的预检作业失败，请维护者查看 Actions 运行日志后重试。",
@@ -205,7 +216,7 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
         return
     if review:
         return
-    candidates = [login for login in reviewer_pool(task) if login != author]
+    candidates = reviewer_pool(task, author)
     if not candidates:
         return emit(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")
     previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)

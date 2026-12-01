@@ -13,13 +13,15 @@ Sci2Env 接收已经创建、目标为默认分支的 PR。上游负责接收表
 
 维护者可在 Actions 的 **Proposal and human review → Run workflow** 中从默认分支运行，填写 `pr_number` 重新检查指定 PR。此入口可重试网关失败或重新评估仍待补材料的初稿；同一版已分派或已有人工裁决的记录会保留。
 
-Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 PR。改 rubric 或模型配置后，在下一次有效的 PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
+Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 PR。改 rubric 或模型配置后，在下一次有效的 PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新模型配置的 `model_revision` 或其覆盖变量 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
 
 ### 维护者配置
 
-在仓库 Actions Variables 中设置 `SCI2ENV_REVIEWERS_BY_FIELD`，例如 `{"astronomy":["alice","bob"],"materials-science":["chen"]}`。这些是配置示例，请替换成真实评审人。可用 `"*"` 声明通用评审组。未设置分领域名单时兼容原变量 `SCI2ENV_REVIEWERS`（空格或逗号分隔）。系统读取 PR 作者的 GitHub 登录名，从评审人选中排除该专家，按 PR 编号在合资格的人选间轮转，返修时优先沿用原评审人。名单为空时在 PR 提示维护者处理。
+- [评审人名单](.github/reviewer-pool.yml) 供 Node 2 分派和核验人工裁决。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，使用 `reviewers_domain_backup`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
+- [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。在 `proposal_review` 填写 `model`、完整的 Chat Completions `endpoint` 和可选的 `model_revision`。已有部署的 `SCI2ENV_MODEL`、`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL_REVISION` 可逐项覆盖。认证密钥仅放在 Actions Secret `SCI2ENV_MODEL_KEY`。线上工作流从默认分支读取这两份 YAML。
+- [判分负例试验提示词](.github/hack-trial-prompt.md) 供 Node 4 验证已知错误的科学输出是否得到预期扣分。目前可由评审人手动使用，自动 rollout 待接入。
 
-自检使用维护者指定的兼容 Chat Completions 的网关。配置变量 `SCI2ENV_MODEL_URL`（完整 completions 端点）、`SCI2ENV_MODEL`（模型名），需要认证时设置 Actions Secret `SCI2ENV_MODEL_KEY`。模型读取材料目录的文本节选、清单、数据样例检查及工具试跑结论。各项材料核验须给出文件依据。材料预检无阻塞且 Agent 自检通过后自动送审。缺网关、模型调用失败或材料需修订时均不会分派。公开仓库的外部非协作者需要授权才能获得模型自检。
+模型读取材料目录的文本节选、清单、数据样例检查及工具试跑结论。各项材料核验须给出文件依据。材料预检无阻塞且 Agent 自检通过后自动送审。缺网关、模型调用失败或材料需修订时均不会分派。公开仓库的外部非协作者需要授权才能获得模型自检。
 
 ### 材料放在哪里
 
@@ -88,7 +90,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/task-implementation.toml` | Node 1 加载完整上游 Markdown 和独立的项目材料补充。实现 rubric 留给 Node 4 |
 | `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
-| `.github/reviewer-pool.yml`、`.github/scripts/pick_reviewer.py` | 可参考领域分派，本项目按科学领域自动分派 |
+| `.github/reviewer-pool.yml`、`.github/scripts/pick_reviewer.py` | 复用按领域配置评审人和后备名单的方式，本项目在 Node 2 自动分派 |
 | `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 参考只读执行与可信结果回写分离的思路。待确定 Lab 构建、沙箱、模型网关与费用额度后接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 

@@ -9,6 +9,10 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 
+import yaml
+
+
+LLM_CONFIG = yaml.safe_load((Path(__file__).resolve().parents[1] / "llm-config.yml").read_text())["proposal_review"]
 RUBRICS = Path(__file__).resolve().parents[2] / "rubrics"
 INSTRUCTION = "\n\n".join((RUBRICS / name).read_text(encoding="utf-8") for name in
                           ("proposal-materials.md", "task-proposal.md"))
@@ -38,13 +42,23 @@ def scientific_decision(review):
     return final[2]
 
 
+def review_model():
+    """Resolve repository settings and existing deployment overrides."""
+    return {
+        "model": os.getenv("SCI2ENV_MODEL") or LLM_CONFIG["model"],
+        "endpoint": os.getenv("SCI2ENV_MODEL_URL") or LLM_CONFIG["endpoint"],
+        "model_revision": os.getenv("SCI2ENV_MODEL_REVISION") or LLM_CONFIG["model_revision"],
+    }
+
+
 def judge_identity():
     """Identify the effective rubric, model deployment and gateway, excluding credentials."""
+    config = review_model()
     return {
         "rubric_sha256": hashlib.sha256(INSTRUCTION.encode()).hexdigest(),
-        "model": os.environ.get("SCI2ENV_MODEL", ""),
-        "model_revision": os.environ.get("SCI2ENV_MODEL_REVISION", ""),
-        "gateway_sha256": hashlib.sha256(os.environ.get("SCI2ENV_MODEL_URL", "").encode()).hexdigest(),
+        "model": config["model"],
+        "model_revision": config["model_revision"],
+        "gateway_sha256": hashlib.sha256(config["endpoint"].encode()).hexdigest(),
     }
 
 
@@ -59,13 +73,14 @@ class Assessment:
 
 def assess(report):
     """Run the production judge and enforce the material evidence requirements."""
-    payload = {"model": os.environ["SCI2ENV_MODEL"], "messages": [
+    config = review_model()
+    payload = {"model": config["model"], "messages": [
         {"role": "system", "content": INSTRUCTION},
         {"role": "user", "content": json.dumps(report, ensure_ascii=False)}]}
     headers = {"Content-Type": "application/json"}
     if key := os.environ.get("SCI2ENV_MODEL_KEY"):
         headers["Authorization"] = f"Bearer {key}"
-    req = Request(os.environ["SCI2ENV_MODEL_URL"], data=json.dumps(payload).encode(), headers=headers)
+    req = Request(config["endpoint"], data=json.dumps(payload).encode(), headers=headers)
     with urlopen(req, timeout=90) as response:
         result = json.load(response)
     raw = result["choices"][0]["message"]["content"].strip()

@@ -1,0 +1,7 @@
+# Node 2 assigns the reviewer by the field in tasks/<domain>/<field>/<task>/.
+# Use GitHub logins, without @. For example, add an astronomy list under
+# reviewers_by_field once the team has confirmed who can review those tasks.
+reviewers_by_field: {}
+
+# Used when the field has no eligible reviewer after excluding the PR author.
+reviewers_domain_backup: []
