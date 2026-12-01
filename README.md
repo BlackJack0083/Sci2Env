@@ -10,6 +10,18 @@
 4. 获派评审人在评论首行写 `/approve <送审 SHA>`、`/revise <送审 SHA>` 或 `/decline <送审 SHA>`，下一行写理由。返修后在原 PR 看新反馈，取消勾选再勾选即可重新送审。提案内容变化会使旧版送审决定无法用于新稿。
 5. 获批后在同一分支的 `tasks/<task-id>/` 开发。任务包变动会触发八项上游静态检查。专家确认后将原 PR 转 Ready，由维护者组织最终验收。
 
+### Node 1 的触发时机
+
+| 事件 | GitHub Actions 会做什么 |
+| --- | --- |
+| 向默认分支打开、重开 Draft PR，或把 PR 转回 Draft | 读取一个任务的整个提案目录，保存该提交的材料预检报告。原创提案已有内容、模型已配置且调用获准时，Agent 给出带文件依据的八项反馈。 |
+| 向 Draft PR 推送提交 | 重跑材料预检。提案目录、预检证据、审核标准和模型配置均相同时，复用本轮反馈；有变化时重新登记并自检。数据链接的可读性变化也可能触发新反馈。 |
+| 普通编辑 Draft PR 标题或描述 | 当前工作流会启动材料预检，普通编辑不会触发模型调用或分派。 |
+| 作者在 PR 描述中把「确认送审」从未勾选改为勾选 | 再核验当前版本。已有通过反馈、没有预检问题且有独立评审人时，转 Node 2 并在 PR 评论中通知评审人。如果这次才首次得到新版反馈，作者须读完后取消勾选再勾选。 |
+| 评审人按送审评论中的指令回复 | 进入 Node 2 人工裁决。同一提交重新送审时，指令还包含轮次，如 `/approve <SHA> r2`，旧轮次的指令不能批准新轮次。 |
+
+审核标准见 [Node 1 rubric](rubrics/task-proposal.toml)。Agent 核对科研真实性、难度、交付物、参考方法、评分依据、数据、工具和计算条件。每项须指出来源，要求返修时还须说明专家应补什么。改 rubric 或模型配置后，在下一次有效的 Draft PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
+
 ### 维护者配置
 
 在仓库 Actions Variables 中设置 `SCI2ENV_REVIEWERS_BY_FIELD`，例如 `{"天文":["alice","bob"],"材料":["chen"]}`。这些是配置示例，请替换成真实评审人。可用 `"*"` 声明通用评审组。未设置分领域名单时兼容原变量 `SCI2ENV_REVIEWERS`（空格或逗号分隔）。系统排除 PR 提交人，按 PR 编号在合资格的人选间轮转，返修时优先沿用原评审人。名单为空时在 PR 提示维护者处理。
@@ -49,6 +61,17 @@
 | `.github/reviewer-pool.yml`、`.github/scripts/pick_reviewer.py` | 可参考领域分派，本项目按科学领域自动分派 |
 | `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 参考只读执行与可信结果回写分离的思路。待确定 Lab 构建、沙箱、模型网关与费用额度后接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
+
+### 校准提案审核 Agent
+
+[回归样例](ci_checks/proposal-cases/cases.json) 使用同一个变星测周期提案，覆盖材料齐全、数据为空、专用工具缺少调用、判分单位冲突。当前标签是合成示范。领域专家可提供经授权的材料预检快照，独立标注总体 pass/revise 及关注维度，再按样例结构加入；标签不会发给模型。
+
+```sh
+uv run --locked python -m tools.proposal_eval
+uv run --locked python -m tools.proposal_eval --live
+```
+
+第一条离线校验样例。第二条需配置与 Actions 相同的模型环境变量，主动调用生产审核器，比对整体和分维度结果，报告漏退与误退。有标签分歧时返回非零；网关失败会报错。日常提案不会触发这组批量调用。这一做法借鉴 TBS 的 `tools/rubric-tuning` 和 `tools/rubric-regression`，评测对象是 Sci2Env 的材料预检报告。
 
 ## 本地复现
 

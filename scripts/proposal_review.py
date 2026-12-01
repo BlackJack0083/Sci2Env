@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from .proposal_feedback import feedback
+from .proposal_feedback import feedback, judge_identity
 
 
 MARKER = "<!-- sci2env-proposal "
@@ -50,7 +50,12 @@ def reviewer_pool(body):
     return sorted({name.lower() for name in names})
 
 
-def decide(endpoint, event, record, head, path, tree, author, eligible):
+def decision_ref(record):
+    number = record.get("round", 1)
+    return record["head"] if number == 1 else f"{record['head']} r{number}"
+
+
+def decide(endpoint, event, record, path, tree, author, eligible):
     lines = event["comment"]["body"].strip().splitlines()
     command, *args = lines[0].split()
     if command not in VERDICTS:
@@ -58,7 +63,7 @@ def decide(endpoint, event, record, head, path, tree, author, eligible):
     actor = event["comment"]["user"]["login"].lower()
     if record.get("state") != "submitted" or actor != record["reviewer"] or actor == author or actor not in eligible:
         return post(endpoint, "当前没有分配给你的待审提案。")
-    if args != [record["head"]] or record["path"] != path or record.get("tree") != tree:
+    if args != decision_ref(record).split() or record["path"] != path or record.get("tree") != tree:
         return post(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请提交人重新确认送审。")
     if not "\n".join(lines[1:]).strip():
         return post(endpoint, "请在命令下一行写明人工评审理由。")
@@ -139,15 +144,18 @@ def process(event, repo):
     task = tasks.pop()
     path = f"proposals/{task}/proposal.md"
     log = list(records(items(endpoint)))
-    review = next((r for r in reversed(log) if r["state"] in {"submitted", *VERDICTS.values()}), {})
+    start = next((i for i in reversed(range(len(log))) if log[i]["state"] == "registered"), len(log))
+    cycle = log[start:]
+    registered = cycle[0] if cycle else {}
+    judge = judge_identity()
+    review = next((r for r in reversed(cycle) if r["state"] in {"submitted", *VERDICTS.values()}), {})
     if comment_event:
         tree = proposal_tree(repo, head, task)
         if tree is None:
             return post(endpoint, "当前提交缺少对应的提案材料。")
-        latest = next((r for r in reversed(log) if r["state"] == "registered" and r.get("tree") == tree), {})
-        if review.get("evidence") != latest.get("evidence"):
-            return post(endpoint, "材料预检证据已变更，请提交人重新确认送审。")
-        return decide(endpoint, event, review, head, path, tree, author, reviewer_pool(pr["body"] or ""))
+        if registered.get("judge") != judge or registered.get("tree") != tree:
+            return post(endpoint, "材料或审核配置已变更，请提交人查看新版自检并重新确认送审。")
+        return decide(endpoint, event, review, path, tree, author, reviewer_pool(pr["body"] or ""))
     report = material_report()
     if not report:
         return post(endpoint, "请在提案材料目录中提供 proposal.md 作为入口。")
@@ -156,11 +164,13 @@ def process(event, repo):
     tree = report["tree"]
     sample = json.dumps([report["sources"], report["issues"]], sort_keys=True).encode()
     evidence = hashlib.sha256(sample).hexdigest()
-    revision = {"head": head, "path": path, "tree": tree, "evidence": evidence}
-    seen = {r["state"] for r in log if r.get("path") == path and r.get("tree") == tree and r.get("evidence") == evidence}
-    last_registration = next((r for r in reversed(log) if r["state"] == "registered"), {})
-    if last_registration.get("tree") != tree or last_registration.get("evidence") != evidence:
-        post(endpoint, f"已登记专家提案及材料目录 `proposals/{task}/`，提交 `{head}`。", {**revision, "state": "registered"})
+    revision = {"head": head, "path": path, "tree": tree, "evidence": evidence, "judge": judge}
+    if any(registered.get(key) != revision[key] for key in ("path", "tree", "evidence", "judge")):
+        post(endpoint, f"已登记专家材料 `proposals/{task}/`，提交 `{head}`。"
+             f"审核标准 `{judge['rubric_sha256'][:12]}`，模型 `{judge['model'] or '未配置'}`。",
+             {**revision, "state": "registered"})
+        cycle, review = [], {}
+    seen = {r["state"] for r in cycle}
 
     allow_model = (event["repository"]["private"] or
                    pr["author_association"] in {"MEMBER", "OWNER", "COLLABORATOR"})
@@ -168,22 +178,25 @@ def process(event, repo):
         return
     if not confirm:
         return
-    saw_feedback = any(r["state"] == "feedback" and r.get("tree") == tree and r.get("path") == path
-                       and r.get("evidence") == evidence and r["posted_at"] <= trigger["updated_at"] for r in log)
+    saw_feedback = any(r["state"] == "feedback" and r["posted_at"] <= trigger["updated_at"] for r in cycle)
     if not saw_feedback:
         return post(endpoint, "当前版本的检查刚完成。请查看反馈，再取消并勾选「确认送审」。")
     if api(f"{repo}/pulls/{number}")["head"]["sha"] != head:
         return
-    if review.get("state") in {"submitted", "approved", "declined"} and review.get("tree") == tree and review.get("evidence") == evidence and review.get("path") == path:
+    if review.get("state") in {"submitted", "approved", "declined"}:
         return
+    if review.get("state") == "revision-requested":
+        return post(endpoint, "请先根据人工返修意见更新提案材料，再确认送审。")
     candidates = [login for login in reviewer_pool(pr["body"] or "") if login != author]
     if not candidates:
         return post(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单，之后重新勾选送审。")
-    previous = review.get("reviewer")
+    previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)
     reviewer = previous if previous in candidates else candidates[(number - 1) % len(candidates)]
-    post(endpoint, f"请 @{reviewer} 审核 `{path}`（`{head}`）。在评论首行使用 `/approve {head}`、"
-         f"`/revise {head}` 或 `/decline {head}`，下一行写明理由。",
-         {**revision, "state": "submitted", "reviewer": reviewer})
+    round_number = 1 + sum(r["state"] == "submitted" and r.get("head") == head for r in log)
+    submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": round_number}
+    ref = decision_ref(submitted)
+    post(endpoint, f"请 @{reviewer} 审核 `{path}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
+         f"`/revise {ref}` 或 `/decline {ref}`，下一行写明理由。", submitted)
 
 
 if __name__ == "__main__":

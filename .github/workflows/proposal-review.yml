@@ -76,5 +76,6 @@ jobs:
           SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
           SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
           SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
         run: uv run --locked python -m scripts.proposal_review

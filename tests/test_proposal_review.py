@@ -193,6 +193,44 @@ class ProposalEventsTest(unittest.TestCase):
         self.confirm()
         self.assertEqual(self.states()[-1], "needs-materials")
 
+    def test_judge_change_requires_fresh_feedback_and_confirmation(self):
+        self.event("opened")
+        self.confirm()
+        os.environ["SCI2ENV_MODEL_REVISION"] = "deployment-2"
+        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.assertEqual(self.states()[-1], "submitted")
+        self.confirm()
+        self.assertEqual(self.states()[-2:], ["registered", "feedback"])
+        self.confirm()
+        self.assertEqual(list(records(self.comments))[-1]["round"], 2)
+        self.event("created", "scientist", command=f"/approve {self.head}\nOld review")
+        self.assertNotIn("approved", self.states())
+        self.event("created", "scientist", command=f"/approve {self.head} r2\nNew review")
+        self.assertEqual(self.states()[-1], "approved")
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_reverting_materials_rechecks_current_cycle(self):
+        self.event("opened")
+        self.issues = ["data source unavailable"]
+        self.event("synchronize")
+        self.assertEqual(self.states()[-1], "needs-materials")
+        self.issues = []
+        self.event("reopened")
+        self.assertEqual(self.states()[-1], "feedback")
+        self.assertEqual(self.model.call_count, 3)
+
+    def test_ordinary_edits_do_not_trigger_model_or_assignment(self):
+        self.event("edited", previous=self.body)
+        self.assertEqual(self.states(), [])
+        self.model.assert_not_called()
+
+    def test_cannot_resubmit_after_human_requests_changes_without_an_update(self):
+        self.event("opened")
+        self.confirm()
+        self.event("created", "scientist", command=f"/revise {self.head}\nExplain weights")
+        self.confirm()
+        self.assertEqual(self.states()[-1], "revision-requested")
+
     def test_failed_gateway_can_retry_without_submitting(self):
         self.model.side_effect = OSError("unavailable")
         with self.assertRaises(RuntimeError):
