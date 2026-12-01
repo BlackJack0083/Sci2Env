@@ -11,6 +11,11 @@ CHECKS = (
     "check-separate-verifier.sh",
     "check-dockerfile-platform.sh",
     "check-nproc.sh",
+    "check-dockerfile-references.sh",
+    "check-compose-host-binds.sh",
+    "check-verifier-tooling-baked.sh",
+    "check-trial-network-fetch.sh",
+    "check-pip-pinning.sh",
 )
 
 
@@ -48,7 +53,7 @@ def check_changes(base: str, head: str) -> None:
             if not (task / name).is_file():
                 raise SystemExit(f"Missing {task / name}")
         for check in CHECKS:
-            subprocess.run(["bash", f"third_party/tbs/ci_checks/{check}", str(task)], check=True)
+            subprocess.run(["bash", f"ci_checks/{check}", str(task)], check=True)
 
 
 if __name__ == "__main__":

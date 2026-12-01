@@ -1,4 +1,4 @@
-科研任务请以 **Draft PR** 提交。在 `proposals/<task-id>/proposal.md` 写入专家初稿，可从 `templates/proposal.md` 起步。后续实现放入同一分支的 `tasks/<task-id>/`。
+科研任务请以 **Draft PR** 提交。以 `proposals/<task-id>/proposal.md` 为入口，在同一目录附上已有说明、数据或下载清单、工具样例、参考解和评分依据。实现阶段的 Harbor 包位于 `tasks/<task-id>/`。
 
 - 专家或代交人：
 - 科学领域：
@@ -6,4 +6,4 @@
 
 - [ ] 确认送审
 
-看过当前提案的自检反馈后，由本 PR 提交人勾选。返修后取消勾选，再勾选即可送审新版本。
+在 Node 1 补齐本题全部专家材料，材料预检和 Agent 自检通过后由提交人勾选。返修后查看新反馈，再取消勾选并重新勾选，提交新版本。

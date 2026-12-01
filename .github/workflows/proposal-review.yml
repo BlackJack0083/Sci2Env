@@ -11,14 +11,47 @@ permissions:
   pull-requests: read
 
 jobs:
-  proposal:
+  inspect:
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
+      github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: engine
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: snapshot
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inspect scientific materials at the submitted commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          SCI2ENV_DATA_HOSTS: ${{ vars.SCI2ENV_DATA_HOSTS }}
+          SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
+        run: python3 -I engine/scripts/inspect_materials.py snapshot "$BASE" materials.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proposal-materials-${{ github.run_id }}
+          path: materials.json
+          retention-days: 1
+          overwrite: true
+  proposal:
+    needs: inspect
+    if: >-
+      always() && !cancelled() && ((needs.inspect.result == 'success' && github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
        github.event.pull_request.base.ref == github.event.repository.default_branch) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        (startsWith(github.event.comment.body, '/approve ') ||
         startsWith(github.event.comment.body, '/revise ') ||
-        startsWith(github.event.comment.body, '/decline ')))
+        startsWith(github.event.comment.body, '/decline '))))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     concurrency:
@@ -30,6 +63,11 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'pull_request_target'
+        with:
+          name: proposal-materials-${{ github.run_id }}
+          path: report
       - uses: astral-sh/setup-uv@v6
       - name: Process proposal event
         env:

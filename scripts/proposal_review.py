@@ -1,6 +1,6 @@
 """Handle automatic draft intake, author confirmation and human proposal decisions."""
 
-import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ from .proposal_feedback import feedback
 
 MARKER = "<!-- sci2env-proposal "
 CONFIRM = re.compile(r"^\s*- \[[xX]\] 确认送审\s*$", re.MULTILINE)
-PROPOSAL = re.compile(r"proposals/[a-z0-9]+(?:-[a-z0-9]+)*/proposal\.md")
+MATERIAL = re.compile(r"proposals/([a-z0-9]+(?:-[a-z0-9]+)*)/.+")
 VERDICTS = {"/approve": "approved", "/revise": "revision-requested", "/decline": "declined"}
 
 
@@ -50,7 +50,7 @@ def reviewer_pool(body):
     return sorted({name.lower() for name in names})
 
 
-def decide(endpoint, event, record, head, path, blob, author, eligible):
+def decide(endpoint, event, record, head, path, tree, author, eligible):
     lines = event["comment"]["body"].strip().splitlines()
     command, *args = lines[0].split()
     if command not in VERDICTS:
@@ -58,9 +58,7 @@ def decide(endpoint, event, record, head, path, blob, author, eligible):
     actor = event["comment"]["user"]["login"].lower()
     if record.get("state") != "submitted" or actor != record["reviewer"] or actor == author or actor not in eligible:
         return post(endpoint, "当前没有分配给你的待审提案。")
-    # Old submissions recorded only the head commit. New ones also pin the proposal file.
-    same_version = record["blob"] == blob if "blob" in record else record["head"] == head
-    if args != [record["head"]] or record["path"] != path or not same_version:
+    if args != [record["head"]] or record["path"] != path or record.get("tree") != tree:
         return post(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请提交人重新确认送审。")
     if not "\n".join(lines[1:]).strip():
         return post(endpoint, "请在命令下一行写明人工评审理由。")
@@ -68,38 +66,52 @@ def decide(endpoint, event, record, head, path, blob, author, eligible):
     post(endpoint, f"提案 `{record['path']}`（`{record['head']}`）的裁决为 **{result['state']}**。", result)
 
 
-def self_check(repo, endpoint, revision, seen, allow_model):
-    """Check each draft version once before a human may confirm submission."""
-    head, blob = revision["head"], revision["blob"]
-    configured = bool(os.environ.get("SCI2ENV_MODEL_URL") or os.environ.get("SCI2ENV_MODEL"))
-    model_enabled = configured and allow_model
-    if not seen.intersection({"feedback"} if model_enabled else {"basic", "feedback"}):
-        source = api(f"{repo}/contents/{revision['path']}?ref={head}")
-        if source["sha"] != blob:
-            return False
-        text = base64.b64decode(source["content"]).decode()
-        if not text.strip() or text.strip() == Path("templates/proposal.md").read_text().strip():
-            post(endpoint, "请填写专家原稿；提交新版本后会自动重新检查。")
-            return False
-        if model_enabled:
-            try:
-                answer = feedback(text)
-            except (KeyError, OSError, ValueError) as error:
-                if "feedback-error" not in seen:
-                    post(endpoint, f"`{head}` 的模型自检未完成。请维护者检查模型配置并重跑工作流。",
-                         {**revision, "state": "feedback-error"})
-                raise RuntimeError("Proposal feedback failed; check gateway configuration.") from error
-            # Keep model text inert inside a quoted code block in the bot comment.
-            report = "Agent 自检反馈\n\n" + "\n".join("    " + line for line in answer.splitlines())
-            state = "feedback"
-        else:
-            report = "已完成基础文件检查。仓库尚未配置提案自检模型，本版没有 AI 反馈。"
-            if configured and not allow_model:
-                report = "已完成基础文件检查。公开仓库仅为获授权贡献者自动调用模型，本版没有 AI 反馈。"
-            state = "basic"
-        post(endpoint, f"`{head}` · {report}\n\n提交人确认本版可送审时，请勾选 PR 描述中的「确认送审」。",
-             {**revision, "state": state})
-    return True
+def material_report():
+    return json.loads(Path("report/materials.json").read_text())
+
+
+def proposal_tree(repo, head, task):
+    """Resolve the committed proposal directory, including every nested attachment."""
+    sha = head
+    for part in ("proposals", task):
+        entries = api(f"{repo}/git/trees/{sha}")["tree"]
+        sha = next((e["sha"] for e in entries if e["path"] == part and e["type"] == "tree"), None)
+        if not sha:
+            return None
+    return sha
+
+
+def self_check(endpoint, revision, seen, allow_model, report):
+    """Require a sourced scientific review and successful material preflight."""
+    if "feedback" in seen:
+        return True
+    if "needs-materials" in seen:
+        return False
+    head = revision["head"]
+    draft = report["sources"].get("proposal.md", {}).get("excerpt", "").strip()
+    if not draft or draft == Path("templates/proposal.md").read_text().strip():
+        post(endpoint, "请填写专家原稿；提交新版本后会自动重新检查。")
+        return False
+    issues = report["issues"]
+    if not allow_model or not os.environ.get("SCI2ENV_MODEL_URL") or not os.environ.get("SCI2ENV_MODEL"):
+        if "pending-model" not in seen:
+            notes = "\n".join("    " + issue for issue in issues)
+            post(endpoint, f"材料预检完成。本次模型未获授权或配置不全，暂不能进入人工审核。\n\n{notes}",
+                 {**revision, "state": "pending-model"})
+        return False
+    try:
+        passed, answer = feedback(report)
+    except (KeyError, TypeError, OSError, ValueError) as error:
+        if "feedback-error" not in seen:
+            post(endpoint, f"`{head}` 的 Agent 自检未完成，请维护者核对网关后重跑。",
+                 {**revision, "state": "feedback-error"})
+        raise RuntimeError("Scientific review unavailable") from error
+    passed = passed and not issues
+    heading = "自检通过，请确认送审。" if passed else "请专家补充材料后重新自检。"
+    body = "\n".join("    " + line for line in ("\n".join(issues) + "\n" + answer).splitlines())
+    post(endpoint, f"`{head}` · {heading}\n\n{body}",
+         {**revision, "state": "feedback" if passed else "needs-materials"})
+    return passed
 
 
 def process(event, repo):
@@ -118,36 +130,51 @@ def process(event, repo):
     if not comment_event and (head != trigger["head"]["sha"] or (event["action"] == "edited" and not confirm)):
         return
     endpoint = f"{repo}/issues/{number}/comments"
-    files = [f for f in items(f"{repo}/pulls/{number}/files")
-             if f["status"] != "removed" and PROPOSAL.fullmatch(f["filename"])]
-    if len(files) != 1:
-        if confirm or files:
-            post(endpoint, "请先在 Draft PR 中提交一份 proposals/<task-id>/proposal.md。")
+    changes = items(f"{repo}/pulls/{number}/files")
+    tasks = {match[1] for f in changes if (match := MATERIAL.fullmatch(f["filename"]))}
+    if len(tasks) != 1:
+        if confirm or tasks:
+            post(endpoint, "每条提案 PR 请提交一个任务的材料。")
         return
-    path, blob = files[0]["filename"], files[0]["sha"]
+    task = tasks.pop()
+    path = f"proposals/{task}/proposal.md"
     log = list(records(items(endpoint)))
     review = next((r for r in reversed(log) if r["state"] in {"submitted", *VERDICTS.values()}), {})
     if comment_event:
-        return decide(endpoint, event, review, head, path, blob, author, reviewer_pool(pr["body"] or ""))
-    revision = {"head": head, "path": path, "blob": blob}
-    seen = {r["state"] for r in log if r.get("path") == path and r.get("blob") == blob}
-    if "registered" not in seen:
-        post(endpoint, f"已登记专家原稿 `{path}`，版本 `{head}`。", {**revision, "state": "registered"})
+        tree = proposal_tree(repo, head, task)
+        if tree is None:
+            return post(endpoint, "当前提交缺少对应的提案材料。")
+        latest = next((r for r in reversed(log) if r["state"] == "registered" and r.get("tree") == tree), {})
+        if review.get("evidence") != latest.get("evidence"):
+            return post(endpoint, "材料预检证据已变更，请提交人重新确认送审。")
+        return decide(endpoint, event, review, head, path, tree, author, reviewer_pool(pr["body"] or ""))
+    report = material_report()
+    if not report:
+        return post(endpoint, "请在提案材料目录中提供 proposal.md 作为入口。")
+    if report["task"] != task or report["head"] != head:
+        raise ValueError("Inspection report does not match the submitted revision")
+    tree = report["tree"]
+    sample = json.dumps([report["sources"], report["issues"]], sort_keys=True).encode()
+    evidence = hashlib.sha256(sample).hexdigest()
+    revision = {"head": head, "path": path, "tree": tree, "evidence": evidence}
+    seen = {r["state"] for r in log if r.get("path") == path and r.get("tree") == tree and r.get("evidence") == evidence}
+    last_registration = next((r for r in reversed(log) if r["state"] == "registered"), {})
+    if last_registration.get("tree") != tree or last_registration.get("evidence") != evidence:
+        post(endpoint, f"已登记专家提案及材料目录 `proposals/{task}/`，提交 `{head}`。", {**revision, "state": "registered"})
 
     allow_model = (event["repository"]["private"] or
                    pr["author_association"] in {"MEMBER", "OWNER", "COLLABORATOR"})
-    if not self_check(repo, endpoint, revision, seen, allow_model):
+    if not self_check(endpoint, revision, seen, allow_model, report):
         return
     if not confirm:
         return
-    checked_states = {"feedback"} if allow_model and os.environ.get("SCI2ENV_MODEL_URL") else {"basic", "feedback"}
-    saw_feedback = any(r["state"] in checked_states and r.get("blob") == blob and r.get("path") == path
-                       and r["posted_at"] <= trigger["updated_at"] for r in log)
+    saw_feedback = any(r["state"] == "feedback" and r.get("tree") == tree and r.get("path") == path
+                       and r.get("evidence") == evidence and r["posted_at"] <= trigger["updated_at"] for r in log)
     if not saw_feedback:
         return post(endpoint, "当前版本的检查刚完成。请查看反馈，再取消并勾选「确认送审」。")
     if api(f"{repo}/pulls/{number}")["head"]["sha"] != head:
         return
-    if review.get("state") in {"submitted", "approved", "declined"} and review.get("blob") == blob and review.get("path") == path:
+    if review.get("state") in {"submitted", "approved", "declined"} and review.get("tree") == tree and review.get("evidence") == evidence and review.get("path") == path:
         return
     candidates = [login for login in reviewer_pool(pr["body"] or "") if login != author]
     if not candidates:

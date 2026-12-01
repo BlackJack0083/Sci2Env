@@ -1,0 +1,89 @@
+"""Exercise actual files from a committed expert submission."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+import zipfile
+
+from scripts.inspect_materials import data_urls, inspect, probe_url, tool_example
+
+
+class MaterialsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve()
+        self.root = self.repo / "proposals/orbit"
+        self.write("proposal.md", "根据光变曲线估计周期")
+        self.write("solution/method.md", "用参考星校正")
+        self.write("tests/verification.md", "单位为秒，误差 1%")
+        self.write("data/light.csv", "time,flux\n0,3\n1,4\n")
+        self.git("init", "-q")
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args]).decode().strip()
+
+    def report(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "material test")
+        return inspect(self.repo, "orbit", self.git("rev-parse", "HEAD"), set(), "unused")
+
+    def test_solution_score_data_and_word(self):
+        path = self.root / "instruction.docx"
+        with zipfile.ZipFile(path, "w") as doc:
+            doc.writestr("word/document.xml", '<w:t xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">任务目标</w:t>')
+        r = self.report()
+        self.assertEqual(r["issues"], [])
+        self.assertIn("time, flux", r["sources"]["data/light.csv"]["sample"])
+        self.assertEqual(r["sources"]["instruction.docx"]["excerpt"], "任务目标")
+        self.assertEqual(r["sources"]["solution/method.md"]["excerpt"], "用参考星校正")
+        self.write("data/light.csv", "time,flux\n0,3,4\n")
+        new = self.report()
+        self.assertNotEqual(new["tree"], r["tree"])
+        self.assertTrue(any("列数" in msg for msg in new["issues"]))
+
+    def test_optional_tools_and_non_executable_description(self):
+        self.write("tools/mcp.md", "接口说明")
+        self.assertIn("最小调用示例", " ".join(self.report()["issues"]))
+
+    def test_downloaded_sample_is_parsed(self):
+        urls = data_urls("proposal.md", "## 数据集\nhttps://science.example/orbit.csv\n## 参考文献\nhttps://example.org")
+        self.assertEqual(urls, ["https://science.example/orbit.csv"])
+        response = MagicMock()
+        response.status, response.headers = 200, {}
+        response.read.return_value = b"time,flux\n0,3\n"
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = response
+        with patch("scripts.inspect_materials.build_opener", return_value=opener):
+            summary = probe_url(urls[0], {"science.example"})
+        self.assertIn("time, flux", summary)
+        self.assertIn("SHA256", summary)
+
+    def test_documented_tool_example_has_an_assertion(self):
+        self.write("tools/README.md", "## 调用示例\n```sh\necho 4\n```\n## 预期输出\n```text\n4\n```")
+        entry, command = tool_example(self.root, ["tools/README.md"])
+        self.assertEqual(entry, "tools/README.md")
+        self.assertIn("cmp", command[1])
+        self.assertEqual(command[-2:], ["echo 4", "4"])
+
+    def test_tool_failure_is_returned(self):
+        self.write("tools/smoke.sh", "exit 1")
+        with patch("scripts.inspect_materials.smoke", side_effect=ValueError("退出码 1")):
+            self.assertIn("退出码 1", " ".join(self.report()["issues"]))
+
+    def test_private_links_and_symlinks(self):
+        self.write("data/download.md", "https://example.invalid/data.csv?sig=secret")
+        (self.root / "solution/link").symlink_to("/etc/hosts")
+        r = self.report()
+        self.assertEqual(len(r["issues"]), 2)
+        self.assertNotIn("secret", json.dumps(r))
+        with self.assertRaises(ValueError):
+            probe_url("http://localhost/d.csv", set())

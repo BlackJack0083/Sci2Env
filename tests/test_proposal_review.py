@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from scripts.proposal_feedback import feedback
+from scripts.proposal_feedback import CRITERIA, feedback
 from scripts.proposal_review import process, records
 
 
@@ -24,7 +24,14 @@ class ProposalEventsTest(unittest.TestCase):
                   "SCI2ENV_MODEL": "lab-model"}
         self.enter(patch.dict(os.environ, config, clear=True))
         self.enter(patch("scripts.proposal_review.api", side_effect=self.api))
-        self.model = self.enter(patch("scripts.proposal_review.feedback", return_value="周期允许多大误差？"))
+        self.issues = []
+        self.enter(patch("scripts.proposal_review.material_report", side_effect=self.report))
+        self.model = self.enter(patch("scripts.proposal_review.feedback", return_value=(True, "已检查材料")))
+
+    def report(self):
+        return {"task": "demo", "head": self.head, "tree": self.blob, "sources": {
+            "proposal.md": {"excerpt": self.text}, "solution/solution.md": {"excerpt": "复现步骤"}},
+            "issues": self.issues}
 
     def enter(self, mock):
         result = mock.start()
@@ -42,6 +49,10 @@ class ProposalEventsTest(unittest.TestCase):
             return self.pr()
         if "/files?" in url:
             return [[{"filename": "proposals/demo/proposal.md", "status": "added", "sha": self.blob}]]
+        if url.endswith("/git/trees/" + self.head):
+            return {"tree": [{"type": "tree", "path": "proposals", "sha": "collection"}]}
+        if url.endswith("/git/trees/collection"):
+            return {"tree": [{"type": "tree", "path": "demo", "sha": self.blob}]}
         if "/contents/" in url:
             return {"content": base64.b64encode(self.text.encode()).decode(), "sha": self.blob}
         if "/comments?" in url:
@@ -75,7 +86,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("opened")
         self.event("synchronize")
         self.assertEqual(self.states(), ["registered", "feedback"])
-        self.model.assert_called_once_with(self.text)
+        self.model.assert_called_once_with(self.report())
         self.assertNotIn("@scientist", str(self.comments))
 
     def test_submit_revise_resubmit_and_approve(self):
@@ -131,13 +142,13 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("created", "scientist", command=f"/approve {self.head}\nOK")
         self.assertNotIn("approved", self.states())
 
-    def test_existing_manual_submission_can_still_be_reviewed(self):
+    def test_legacy_submission_requires_material_review(self):
         legacy = {"state": "submitted", "path": "proposals/demo/proposal.md",
                   "reviewer": "scientist", "head": self.head}
         self.comments.append({"user": {"login": "github-actions[bot]"}, "created_at": self.pr()["updated_at"],
                               "body": f"<!-- sci2env-proposal {json.dumps(legacy)} -->\nSubmitted"})
         self.event("created", "scientist", command=f"/approve {self.head}\nOK")
-        self.assertEqual(self.states()[-1], "approved")
+        self.assertNotIn("approved", self.states())
 
     def test_no_independent_reviewer(self):
         os.environ["SCI2ENV_REVIEWERS_BY_FIELD"] = '{"天文":["author"]}'
@@ -162,11 +173,25 @@ class ProposalEventsTest(unittest.TestCase):
     def test_unconfigured_gateway_and_public_outside_author(self):
         self.private = False
         self.event("opened")
-        self.assertEqual(self.states()[-1], "basic")
+        self.assertEqual(self.states()[-1], "pending-model")
+        self.confirm()
+        self.assertNotIn("submitted", self.states())
         self.private = True
         del os.environ["SCI2ENV_MODEL_URL"], os.environ["SCI2ENV_MODEL"]
         self.event("synchronize")
         self.model.assert_not_called()
+
+    def test_bad_dataset_blocks_model_pass(self):
+        self.issues = ["data/input.csv：列数不一致"]
+        self.event("opened")
+        self.confirm()
+        self.assertEqual(self.states()[-1], "needs-materials")
+
+    def test_revise_from_agent_blocks_submission(self):
+        self.model.return_value = False, "solution/solution.md：请补充参考输出"
+        self.event("opened")
+        self.confirm()
+        self.assertEqual(self.states()[-1], "needs-materials")
 
     def test_failed_gateway_can_retry_without_submitting(self):
         self.model.side_effect = OSError("unavailable")
@@ -181,13 +206,23 @@ class ProposalEventsTest(unittest.TestCase):
 class FeedbackGatewayTest(unittest.TestCase):
     def test_posts_only_expert_text_and_returns_questions(self):
         response = MagicMock()
-        response.__enter__.return_value.read.return_value = b'{"choices":[{"message":{"content":"Which units?"}}]}'
+        rows = {key: {"status": "pass", "source": "solution/method.md", "finding": "有依据", "request": ""}
+                for key in CRITERIA}
+        for key in ("data", "tools"):
+            rows[key]["required"] = False
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": json.dumps(rows)}}]}).encode()
+        report = {"sources": {"solution/method.md": {"excerpt": "Expert method"}}}
         with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback",
                                      "SCI2ENV_MODEL": "lab-model", "SCI2ENV_MODEL_KEY": "test"}), \
                 patch("scripts.proposal_feedback.urlopen", return_value=response) as send:
-            self.assertEqual(feedback("Expert draft"), "Which units?")
+            self.assertTrue(feedback(report)[0])
+            rows["data"]["required"] = True
+            response.__enter__.return_value.read.return_value = json.dumps(
+                {"choices": [{"message": {"content": json.dumps(rows)}}]}).encode()
+            self.assertFalse(feedback(report)[0])
         request = send.call_args.args[0]
         self.assertEqual(request.full_url, "https://lab.example/feedback")
         data = json.loads(request.data)
-        self.assertEqual(data["messages"][-1], {"role": "user", "content": "Expert draft"})
+        self.assertEqual(json.loads(data["messages"][-1]["content"]), report)
         self.assertEqual(data["model"], "lab-model")
