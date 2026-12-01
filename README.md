@@ -16,7 +16,7 @@ uv run uvicorn backend.app:app --host 127.0.0.1 --port 20801
 
 ## 服务器部署
 
-本仓库的 SSH 远端为 `pjlab-datatools:/data/project/git/science-env-backend.git`，部署工作区为 `/data/project/science-env-backend`。服务器上的 API 使用 tmux 会话 `sci-env-api`。服务启动和操作线上数据的 CLI 都需要使用同一数据根目录。启动设置如下。
+本仓库的 SSH 远端为 `git@github.com:BlackJack0083/Sci2Env.git`，部署工作区为 `/data/project/science-env-backend`。服务器上的 API 使用 tmux 会话 `sci-env-api`。服务启动和操作线上数据的 CLI 都需要使用同一数据根目录。启动设置如下。
 
 ```sh
 export SCIENCE_ENV_DATA=/data/project/science-env-data
@@ -24,7 +24,7 @@ export SCIENCE_ENV_CACHED_BASE=science-env/base:d497f3e5689c
 uv run --frozen uvicorn backend.app:app --host 127.0.0.1 --port 20801
 ```
 
-前端 SSH 远端为 `pjlab-datatools:/data/project/git/science-env-frontend.git`，独立部署于端口 20800。Mac 通过 SSH 端口转发访问两个入口。
+前端 SSH 远端为 `git@github.com:BlackJack0083/Sci2Env-frontend.git`，独立部署于端口 20800。Mac 通过 SSH 端口转发访问两个入口。
 
 ```sh
 ssh -NT -L 127.0.0.1:20800:127.0.0.1:20800 -L 127.0.0.1:20801:127.0.0.1:20801 pjlab-datatools
