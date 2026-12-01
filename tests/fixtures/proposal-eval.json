@@ -1,78 +1,12 @@
-{
-  "task": "tasks/mathematical-and-physical-sciences/astronomy/stellar-period",
-  "provenance": "合成教学样例。预期标签仅用于开发回归，待领域专家独立校准。",
-  "sources": {
-    "instruction.md": {
-      "excerpt": "变星巡天人员需消除地面观测的昼夜别名，估计被遮掩恒星主周期。给定 data/flux.csv 中 1200 个不等间隔观测、离群点和质量标记。输出 result.json 中 period_days（天，区间 1.5–4 天）。采样窗导致日别名，须区别半周期与基频。人工折相检查约一小时。预计前沿模型结合参考方法可解。数据为随题提交的固定合成注入曲线 v1，不依赖外部工具。"
-    },
-    "data/flux.csv": {
-      "sample": "CSV 表头 time_day,flux,error,flag，抽样 64 行，列数一致。"
-    },
-    "solution/method.md": {
-      "excerpt": "滤除 flag 非零的观测，按 error 加权，对候选周期折相比较奇偶食深，再按夜留出验证。封存生成记录指定注入周期为 2.64 天，半周期 1.32 天不能区分奇偶食。其他方法得到同等精度也可。"
-    },
-    "tests/scoring.md": {
-      "excerpt": "以合成曲线生成记录的注入值 2.64 天为真值，period_days 有限且相对误差不超过 1% 即通过。容差来自固定噪声重采样下的恢复误差。"
-    },
-    "environment/env_requirements.md": {
-      "excerpt": "Python 3.12 标准库足够。两千个候选周期，每个评估 1200 行。单核 CPU、512 MB 内存、10 MB 磁盘，预计五分钟。"
-    }
+[
+  {
+    "id": "period-estimation",
+    "markdown": "Estimate the variable star period in days from irregular g/r observations in data/light.csv. Account for daily aliases and band offsets. Return period_days and its bootstrap interval. On held-out labeled curves the median relative period error must be below 1%, and 90% intervals must attain 85–95% coverage.",
+    "expected": "Accept"
   },
-  "cases": [
-    {
-      "id": "complete",
-      "expected": "pass",
-      "expected_checks": {
-        "reference": "pass",
-        "data": "pass",
-        "tools": "pass",
-        "compute": "pass"
-      }
-    },
-    {
-      "id": "unreadable-data",
-      "expected": "revise",
-      "expected_checks": {
-        "data": "revise"
-      },
-      "replace_sources": {
-        "data/flux.csv": {
-          "bytes": 0
-        }
-      },
-      "issues": [
-        "data/flux.csv：空文件"
-      ]
-    },
-    {
-      "id": "missing-cli",
-      "expected": "revise",
-      "expected_checks": {
-        "tools": "revise"
-      },
-      "replace_sources": {
-        "solution/method.md": {
-          "excerpt": "原始 flux 需用实验室私有的 obs-cal CLI v2 校准后才能比较奇偶食深；标准库无法代替。校准表仅嵌入该 CLI，其他环节同原提案。"
-        },
-        "tools/README.md": {
-          "excerpt": "obs-cal v2 由实验室提供，调用示例待补。"
-        }
-      },
-      "issues": [
-        "tools/：缺少可执行调用和预期输出"
-      ]
-    },
-    {
-      "id": "inconsistent-units",
-      "expected": "revise",
-      "expected_checks": {
-        "reference": "revise"
-      },
-      "replace_sources": {
-        "tests/scoring.md": {
-          "excerpt": "读取 result.json 的 period_days 数值，直接与秒为单位的 228096 比较，相对误差不超过 1% 即通过。评分程序不进行单位换算。"
-        }
-      }
-    }
-  ]
-}
+  {
+    "id": "undefined-outcome",
+    "markdown": "Look at the light curves and describe anything you find interesting. The reviewer will decide whether it is interesting.",
+    "expected": "Reject"
+  }
+]

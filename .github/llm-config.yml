@@ -119,7 +119,7 @@ review:
   llm_provider: direct
 
 # ── 科研提案审核 ──
-# PR 材料预检完成后，审核程序把证据和提案评审标准发给此处指定的模型。
+# 审核程序将提案 Markdown 和科学评审标准发给此处指定的模型。
 # llm_provider 对应 gateways 中的名称；model 填网关实际接受的模型标识。
 # 当同一模型别名切换了部署版本时，更新 model_revision，以便区分前后两次评审。
 #

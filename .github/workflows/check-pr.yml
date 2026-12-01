@@ -47,9 +47,8 @@ jobs:
           done < "$RUNNER_TEMP/task-files"
           [[ -n "$task_dir" ]] || exit 0
 
-          if ! { [[ -f "$task_dir/instruction.md" && ! -L "$task_dir/instruction.md" ]] ||
-                 [[ -f "$task_dir/instruction.docx" && ! -L "$task_dir/instruction.docx" ]]; }; then
-            echo "::error::Missing instruction.md or instruction.docx in $task_dir"
+          if [[ ! -s "$task_dir/instruction.md" || -L "$task_dir/instruction.md" ]]; then
+            echo "::error::Missing or empty instruction.md in $task_dir"
             exit 1
           fi
           [[ "$package" == true || -f "$task_dir/task.toml" ]] || exit 0

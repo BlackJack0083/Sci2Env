@@ -1,17 +1,21 @@
 """Review an existing PR and publish its versioned decisions."""
 
 import argparse
-import hashlib
+import base64
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import yaml
 
-from inspect_materials import DRAFTS, PACKAGE_FILES, TASK_FILE
-from proposal_feedback import feedback, judge_identity, review_model
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci_checks"))
+from rubric_review import assess, judge_identity, review_model
+
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
 
 
 REVIEWER_POOL = yaml.safe_load((Path(__file__).resolve().parents[1] / "reviewer-pool.yml").read_text())
@@ -39,8 +43,8 @@ def records(comments):
 
 def post(endpoint, message, record=None):
     """Render the public comment and preserve the machine-readable version marker."""
-    headings = {"feedback": "提案自检通过", "needs-materials": "提案需要修订",
-                "inspection-error": "材料预检未完成", "feedback-error": "暂时无法完成审核", "submitted": "已送人工评审"}
+    headings = {"feedback": "提案科学评审意见",
+                "feedback-error": "暂时无法完成审核", "submitted": "已送人工评审"}
     if record and record["state"] in headings:
         message = f"### {headings[record['state']]}\n\n{message}"
     if record is not None:
@@ -85,12 +89,31 @@ def decide(endpoint, event, record, path, author, eligible, emit):
     emit(endpoint, f"提案 `{record['path']}`（`{record['head']}`）的裁决为 **{result['state']}**。", result)
 
 
-def material_report():
-    return json.loads(Path("report/materials.json").read_text())
+def proposal_markdown(repo, head, task):
+    """Read regular Markdown blobs from the pinned task tree, including unchanged files."""
+    sha = api(f"{repo}/git/commits/{head}")["tree"]["sha"]
+    for part in task.split("/"):
+        entries = api(f"{repo}/git/trees/{sha}")["tree"]
+        sha = next((e["sha"] for e in entries if e["type"] == "tree" and e["path"] == part), None)
+        if not sha:
+            return ""
+    listing = api(f"{repo}/git/trees/{sha}?recursive=1")
+    if listing["truncated"]:
+        raise ValueError("GitHub returned an incomplete proposal tree")
+    docs = {}
+    for entry in listing["tree"]:
+        if entry["mode"] in {"100644", "100755"} and entry["path"].lower().endswith(".md"):
+            blob = api(f"{repo}/git/blobs/{entry['sha']}")
+            docs[entry["path"]] = base64.b64decode(blob["content"]).decode("utf-8-sig")
+    instruction = docs.pop("instruction.md", "").strip()
+    if not instruction:
+        return ""
+    sections = [instruction, *(f"## {path}\n\n{docs[path]}" for path in sorted(docs))]
+    return "\n\n".join(sections)
 
 
 def same_materials(repo, record, head, task):
-    """Reuse a review when GitHub shows only unrelated or build-file changes."""
+    """Reuse the review while the task Markdown is unchanged."""
     if record.get("path") != task:
         return False
     if record["head"] == head:
@@ -107,45 +130,42 @@ def same_materials(repo, record, head, task):
     prefix = task + "/"
     for change in files:
         for name in (change["filename"], change.get("previous_filename", "")):
-            if name.startswith(prefix) and name[len(prefix):] not in PACKAGE_FILES:
+            if name.startswith(prefix) and name.lower().endswith(".md"):
                 return False
     return True
 
 
-def self_check(endpoint, revision, seen, allow_model, report, emit):
-    """Require a sourced scientific review and successful material preflight."""
+def self_check(endpoint, revision, seen, allow_model, repo, emit):
+    """Post the TBS scientific assessment once for this review round."""
     if "feedback" in seen:
         return True
-    if "needs-materials" in seen:
-        return False
     head = revision["head"]
-    if not any(report["sources"].get(name, {}).get("excerpt", "").strip() for name in DRAFTS):
-        emit(endpoint, "请填写专家原稿；提交新版本后会自动重新检查。")
-        return False
-    issues = report["issues"]
     config = review_model()
     if not allow_model or not config["endpoint"] or not config["model"]:
         if "pending-model" not in seen:
-            notes = "\n".join("    " + issue for issue in issues)
-            emit(endpoint, f"材料预检完成。本次模型未获授权或配置不全，暂不能进入人工审核。\n\n{notes}",
+            emit(endpoint, "模型未获授权或配置不全，请维护者检查后重跑。",
                  {**revision, "state": "pending-model"})
         return False
     try:
-        passed, answer = feedback(report)
-    except (KeyError, TypeError, OSError, ValueError) as error:
+        text = proposal_markdown(repo, head, revision["path"])
+        if not text:
+            emit(endpoint, "请在任务目录提交非空的 instruction.md。")
+            return False
+        result = assess(text)
+    except (KeyError, IndexError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         if "feedback-error" not in seen:
-            emit(endpoint, f"`{head}` 的 Agent 自检未完成，请维护者核对网关后重跑。",
+            emit(endpoint, f"`{head}` 的文本评审未完成，请维护者查看工作流日志后重试。",
                  {**revision, "state": "feedback-error"})
         raise RuntimeError("Scientific review unavailable") from error
-    passed = passed and not issues
-    heading = "可转领域专家评审。" if passed else "请专家查看科学评审和材料核验意见，修订后推送。"
-    body = "\n".join("    " + line for line in ("\n".join(issues) + "\n" + answer).splitlines())
-    emit(endpoint, f"`{head}` · {heading}\n\n{body}",
-         {**revision, "state": "feedback" if passed else "needs-materials"})
-    return passed
+    answer = result["review"]
+    if result.get("author_fit_review"):
+        answer += "\n\n" + result["author_fit_review"]
+    body = "\n".join("    " + line for line in answer.splitlines())
+    emit(endpoint, f"`{head}` · **{result['decision']}**\n\n{body}", {**revision, "state": "feedback"})
+    return True
 
 
-def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
+def process(event, repo, emit=post, pinned_head=None):
     comment_event = "comment" in event
     manual = "inputs" in event and not comment_event and "pull_request" not in event
     if manual:
@@ -182,26 +202,10 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
         if any(r.get("source_comment") == event["comment"]["id"] for r in log):
             return
         if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
-            return emit(endpoint, "材料或审核配置已变更，请等待新版材料检查和自动分派。")
+            return emit(endpoint, "提案正文或评审配置已变更，请等待新一轮评审。")
         return decide(endpoint, event, review, task, author, reviewer_pool(task, author), emit)
-    if inspection_failed:
-        if not any(r["state"] == "inspection-error" and r.get("head") == head for r in cycle):
-            emit(endpoint, f"提交 `{head}` 的预检作业失败，请维护者查看 Actions 运行日志后重试。",
-                 {"state": "inspection-error", "head": head})
-        return
-    report = material_report()
-    if not report:
-        return emit(endpoint, "请在任务目录中提供专家原稿 instruction.md 或 instruction.docx。")
-    if report["task"] != task or report["head"] != head:
-        raise ValueError("Inspection report does not match the submitted revision")
-    sample = json.dumps([report["sources"], report["issues"]], sort_keys=True).encode()
-    evidence = hashlib.sha256(sample).hexdigest()
-    revision = {"head": head, "path": task, "evidence": evidence, "judge": judge}
-    # A manual retry may revisit an automated revision request on this version.
-    # Start a fresh cycle so an older verdict cannot authorize a later decision.
-    retry_revision = manual and not review and any(r["state"] == "needs-materials" for r in cycle)
-    if (retry_revision or registered.get("evidence") != evidence or registered.get("judge") != judge
-            or not same_materials(repo, registered, head, task)):
+    revision = {"head": head, "path": task, "judge": judge}
+    if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
         emit(endpoint, f"已登记专家材料 `{task}/`，提交 `{head}`。"
              f"审核标准 `{judge['rubric_sha256'][:12]}`，模型 `{judge['model'] or '未配置'}`。",
              {**revision, "state": "registered"})
@@ -210,7 +214,7 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
 
     allow_model = (event["repository"]["private"] or
                    pr["author_association"] in {"MEMBER", "OWNER", "COLLABORATOR"})
-    if not self_check(endpoint, revision, seen, allow_model, report, emit):
+    if not self_check(endpoint, revision, seen, allow_model, repo, emit):
         return
     if api(f"{repo}/pulls/{number}")["head"]["sha"] != head:
         return
@@ -239,8 +243,7 @@ def evaluate(event, repo, number, head, output):
         comments.append({"message": body, "record": record})
 
     try:
-        process(event, repo, collect, pinned_head=head,
-                inspection_failed=os.environ.get("INSPECT_RESULT") == "failure")
+        process(event, repo, collect, pinned_head=head)
     finally:
         output.write_text(json.dumps(comments))
 

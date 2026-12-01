@@ -1,19 +1,18 @@
 """Exercise proposal review events from first upload through revision and human approval."""
 
 import sys
-import hashlib
 from pathlib import Path
 import base64
 import json
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback, review_model
 from proposal_review import evaluate, process, publish, records
+from rubric_review import assess, review_model
 
 
 class ProposalEventsTest(unittest.TestCase):
@@ -32,14 +31,7 @@ class ProposalEventsTest(unittest.TestCase):
                   "SCI2ENV_MODEL": "lab-model"}
         self.enter(patch.dict(os.environ, config, clear=True))
         self.enter(patch("proposal_review.api", side_effect=self.api))
-        self.issues = []
-        self.enter(patch("proposal_review.material_report", side_effect=self.report))
-        self.model = self.enter(patch("proposal_review.feedback", return_value=(True, "已检查材料")))
-
-    def report(self):
-        return {"task": self.task, "head": self.head, "sources": {
-            "instruction.md": {"excerpt": self.text}, "solution/solution.md": {"excerpt": "复现步骤"}},
-            "issues": self.issues}
+        self.model = self.enter(patch("proposal_review.assess", return_value={"decision": "Accept", "review": "Good"}))
 
     def enter(self, mock):
         result = mock.start()
@@ -59,8 +51,22 @@ class ProposalEventsTest(unittest.TestCase):
             return [[{"filename": self.task + "/instruction.md", "status": "added", "sha": self.blob}]]
         if "/compare/" in url:
             return self.comparison
-        if "/contents/" in url:
-            return {"content": base64.b64encode(self.text.encode()).decode(), "sha": self.blob}
+        if "/git/commits/" in url:
+            return {"tree": {"sha": "root"}}
+        for i, part in enumerate(self.task.split("/")):
+            parent = "root" if i == 0 else str(i - 1)
+            if url.endswith("/git/trees/" + parent):
+                return {"tree": [{"path": part, "type": "tree", "sha": str(i)}]}
+        if url.endswith("/git/trees/3?recursive=1"):
+            return {"truncated": False, "tree": [
+                {"path": "instruction.md", "mode": "100644", "sha": self.blob},
+                {"path": "solution/solution.md", "mode": "100644", "sha": "notes"},
+                {"path": "tools/smoke.sh", "mode": "100755", "sha": "tool"},
+                {"path": "instruction.docx", "mode": "100644", "sha": "word"},
+                {"path": "data/linked.md", "mode": "120000", "sha": "link"}]}
+        if url.endswith("/git/blobs/" + self.blob) or url.endswith("/git/blobs/notes"):
+            text = self.text if url.endswith(self.blob) else "复现步骤"
+            return {"content": base64.b64encode(text.encode()).decode()}
         if "/comments?" in url:
             return [list(self.comments)]
         self.assertTrue(url.endswith("/comments"))
@@ -87,7 +93,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("opened")
         self.event("synchronize")
         self.assertEqual(self.states(), ["registered", "feedback", "submitted"])
-        self.model.assert_called_once_with(self.report())
+        self.model.assert_called_once_with(self.text + "\n\n## solution/solution.md\n\n复现步骤")
         self.assertIn("@scientist", str(self.comments))
 
     def test_submit_revise_resubmit_and_approve(self):
@@ -138,8 +144,8 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("opened")
         submitted = self.head
         self.head = "f" * 40
-        self.comparison["files"] = [{"previous_filename": self.task + "/data/input.csv",
-                                     "filename": "archive/input.csv", "status": "renamed"}]
+        self.comparison["files"] = [{"previous_filename": self.task + "/data/download.md",
+                                     "filename": "archive/download.md", "status": "renamed"}]
         self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
         self.assertNotIn("approved", self.states())
         self.event("synchronize")
@@ -174,7 +180,7 @@ class ProposalEventsTest(unittest.TestCase):
                  "model": "configured-model", "model_revision": "v2"}
         reviewers = {"reviewers_by_field": {"astronomy": ["author"]},
                      "reviewers_domain_backup": ["backup-reviewer"]}
-        with patch("proposal_feedback.LLM_CONFIG", model), patch("proposal_review.REVIEWER_POOL", reviewers):
+        with patch("rubric_review.LLM_CONFIG", model), patch("proposal_review.REVIEWER_POOL", reviewers):
             self.event("opened")
             record = list(records(self.comments))[-1]
             self.assertEqual(record["judge"]["model"], "configured-model")
@@ -184,7 +190,7 @@ class ProposalEventsTest(unittest.TestCase):
 
     def test_gateway_selects_matching_endpoint_and_credential(self):
         config = {"model": "@provider/model", "llm_provider": "portkey"}
-        with patch("proposal_feedback.LLM_CONFIG", config), patch.dict(os.environ, {}, clear=True):
+        with patch("rubric_review.LLM_CONFIG", config), patch.dict(os.environ, {}, clear=True):
             settings = review_model()
             self.assertEqual(settings["endpoint"], "https://api.portkey.ai/v1/chat/completions")
             self.assertEqual(settings["api_key_secret"], "PORTKEY_API_KEY")
@@ -207,14 +213,11 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertNotIn("submitted", self.states())
         self.model.assert_not_called()
 
-    def test_assignment_follows_first_pass_without_author_action(self):
-        self.model.return_value = False, "请补数据"
+    def test_negative_model_opinion_is_sent_for_human_review(self):
+        self.model.return_value = {"decision": "Reject", "review": "Missing verification criteria"}
         self.event("opened")
-        self.assertNotIn("submitted", self.states())
-        self.head = "c" * 40
-        self.model.return_value = True, "材料齐全"
-        self.event("synchronize")
         self.assertEqual(self.states()[-2:], ["feedback", "submitted"])
+        self.assertIn("Reject", str(self.comments))
 
     def test_unconfigured_gateway_and_public_outside_author(self):
         self.private = False
@@ -223,22 +226,10 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("synchronize")
         self.assertNotIn("submitted", self.states())
         self.private = True
-        self.enter(patch("proposal_feedback.LLM_CONFIG", {"model": "", "endpoint": "", "model_revision": ""}))
+        self.enter(patch("rubric_review.LLM_CONFIG", {"model": "", "endpoint": "", "model_revision": ""}))
         del os.environ["SCI2ENV_MODEL_URL"], os.environ["SCI2ENV_MODEL"]
         self.event("synchronize")
         self.model.assert_not_called()
-
-    def test_bad_dataset_blocks_model_pass(self):
-        self.issues = ["data/input.csv：列数不一致"]
-        self.event("opened")
-        self.event("synchronize")
-        self.assertEqual(self.states()[-1], "needs-materials")
-
-    def test_revise_from_agent_blocks_submission(self):
-        self.model.return_value = False, "solution/solution.md：请补充参考输出"
-        self.event("opened")
-        self.event("synchronize")
-        self.assertEqual(self.states()[-1], "needs-materials")
 
     def test_judge_change_requires_fresh_feedback_and_assignment(self):
         self.event("opened")
@@ -255,16 +246,6 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("created", "scientist", command=f"/approve {self.head} r2\nNew review")
         self.assertEqual(self.states()[-1], "approved")
         self.assertEqual(self.model.call_count, 2)
-
-    def test_reverting_materials_rechecks_current_cycle(self):
-        self.event("opened")
-        self.issues = ["data source unavailable"]
-        self.event("synchronize")
-        self.assertEqual(self.states()[-1], "needs-materials")
-        self.issues = []
-        self.event("reopened")
-        self.assertEqual(self.states()[-1], "submitted")
-        self.assertEqual(self.model.call_count, 3)
 
     def test_ordinary_edits_do_not_trigger_model_or_assignment(self):
         self.event("edited", previous=self.body)
@@ -303,24 +284,15 @@ class ProposalEventsTest(unittest.TestCase):
                 self.head = "f" * 40
             publish(event, "repos/example/science", 1, head, output)
 
-    def test_manual_retry_then_publish_preserves_the_assignment(self):
-        self.model.return_value = False, "请补充"
+    def test_manual_retry_preserves_assignment(self):
         self.event("opened")
-        self.model.return_value = True, "已核验"
         self.staged()
-        self.staged()
-        self.assertEqual(self.states(), ["registered", "needs-materials", "registered", "feedback", "submitted"])
-        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.states(), ["registered", "feedback", "submitted"])
+        self.model.assert_called_once()
 
     def test_stale_result_does_not_post(self):
         self.staged(change_head=True)
         self.assertEqual(self.comments, [])
-
-    def test_preflight_failure_is_visible_and_does_not_call_model(self):
-        with patch.dict(os.environ, {"INSPECT_RESULT": "failure"}):
-            self.staged()
-        self.assertEqual(self.states(), ["inspection-error"])
-        self.model.assert_not_called()
 
     def test_model_failure_is_published(self):
         self.model.side_effect = OSError("unavailable")
@@ -329,51 +301,17 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertIn("暂时无法完成审核", self.comments[-1]["body"])
 
 
-class FeedbackGatewayTest(unittest.TestCase):
-    def setUp(self):
-        self.rows = {key: {"status": "pass", "source": "solution/method.md", "finding": "有依据",
-                           "request": ""} for key in CRITERIA}
-        for key in ("data", "tools"):
-            self.rows[key]["required"] = False
-        self.report = {"sources": {"solution/method.md": {"excerpt": "Expert method"}}, "issues": []}
+class ScientificReviewTest(unittest.TestCase):
+    def test_scientific_review_is_blind_and_author_fit_is_advisory(self):
+        text = "Scientific problem\n## Author Information\nExpert A\n## Grading\nMetric"
+        with patch("rubric_review.call_llm", side_effect=["**Decision:** Accept", "Adjacent"]) as call:
+            result = assess(text)
+        self.assertEqual(result["decision"], "Accept")
+        self.assertNotIn("Expert A", call.call_args_list[0].args[1])
+        self.assertIn("Metric", call.call_args_list[0].args[1])
+        self.assertIn("Expert A", call.call_args_list[1].args[1])
+        self.assertEqual(result["author_fit_review"], "Adjacent")
 
-    def review(self, decision, omit=None):
-        paragraphs = ["## Scientific Domain\nPhysical sciences / astronomy", "## Problem Statement\n估计周期"]
-        for title in SCIENCE_CRITERIA:
-            if title != omit:
-                paragraphs.append(f"## {title}\n证据支持，抽样有局限。\n**Judgement:** Accept")
-        paragraphs.append(f"## Final Analysis\n科学依据评估。\n**Decision-Reason:** 需考虑观测窗。\n**Decision:** {decision}")
-        science = "\n\n".join(paragraphs)
-        answer = {"science_review": science, "materials": self.rows}
-        gateway = MagicMock()
-        gateway.__enter__.return_value.read.return_value = json.dumps(
-            {"choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
-        with patch.dict(os.environ, {"SCI2ENV_MODEL_URL": "https://lab.example/feedback", "SCI2ENV_MODEL": "lab-model"}), \
-                patch("proposal_feedback.urlopen", return_value=gateway) as send:
-            passed, comment = feedback(self.report)
-        self.assertIn(science, comment)
-        return passed, json.loads(send.call_args.args[0].data)
-
-    def test_model_receives_pinned_original_and_separate_material_requirements(self):
-        passed, payload = self.review("Accept")
-        self.assertTrue(passed)
-        folder = Path(__file__).resolve().parents[1] / "rubrics"
-        original = (folder / "task-proposal.md").read_bytes()
-        self.assertEqual(hashlib.sha256(original).hexdigest(),
-                         "ee45c517470df802b13a47f15123e6c47a8dc1e9d737ffc70e844c8a06466426")
-        self.assertIn(original.decode(), payload["messages"][0]["content"])
-        self.assertIn((folder / "proposal-materials.md").read_text(), payload["messages"][0]["content"])
-        self.assertEqual(json.loads(payload["messages"][1]["content"]), self.report)
-
-    def test_five_verdicts_and_material_gate(self):
-        for verdict in ("Strong Accept", "Accept", "Uncertain", "Reject", "Strong Reject"):
-            with self.subTest(verdict=verdict):
-                self.assertEqual(self.review(verdict)[0], verdict in {"Strong Accept", "Accept", "Uncertain"})
-        self.rows["data"]["required"] = True
-        self.assertFalse(self.review("Strong Accept")[0])
-
-    def test_incomplete_scientific_review_is_not_accepted(self):
-        with self.assertRaisesRegex(ValueError, "Scope"):
-            self.review("Accept", omit="Scope")
-        with self.assertRaisesRegex(ValueError, "final decision"):
-            self.review("pass")
+    def test_invalid_verdict_cannot_be_published(self):
+        with patch("rubric_review.call_llm", return_value="no verdict"), self.assertRaises(ValueError):
+            assess("Scientific problem")

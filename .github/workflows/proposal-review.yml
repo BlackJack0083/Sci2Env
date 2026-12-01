@@ -2,9 +2,9 @@ name: Proposal and human review
 
 # 审核上游已经创建的 PR。专家材料位于 tasks/<domain>/<field>/<task-name>/。
 # 以下事件会启动审核或记录人工决定：
-#   - 打开、重开、转回草稿状态或推送新提交：检查当前版本的材料（Node 1）。
+#   - 打开、重开、转回草稿状态或推送新提交：评审当前版本的 Markdown。
 #   - 维护者手动运行并填写 pr_number：重新检查指定的 PR。
-#   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录裁决（Node 2）。
+#   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录人工裁决。
 on:
   pull_request_target:
     types: [opened, reopened, converted_to_draft, synchronize]
@@ -39,11 +39,10 @@ jobs:
       route: ${{ steps.resolve.outputs.route }}
       number: ${{ steps.resolve.outputs.number }}
       head: ${{ steps.resolve.outputs.head }}
-      base: ${{ steps.resolve.outputs.base }}
     steps:
       # PR 事件可能排队：专家已推送 B 时，提交 A 的 opened 事件才轮到执行。
       # 这里向 GitHub 查询当前 PR，发现 head 已变化就跳过 A。手动运行和评论事件
-      # 没有事件 head，使用查询到的当前提交。后续作业共用这次选定的 head 和 base。
+      # 没有事件 head，使用查询到的当前提交。后续作业使用这次选定的提交。
       - name: Resolve PR and pin revision
         id: resolve
         env:
@@ -65,61 +64,12 @@ jobs:
           {
             echo "route=$route"
             echo "number=$NUMBER"
-            jq -r '"head=" + .head.sha, "base=" + .base.sha' <<< "$pr"
+            jq -r '"head=" + .head.sha' <<< "$pr"
           } >> "$GITHUB_OUTPUT"
 
-  # route=review 时提取材料证据。人工裁决引用之前的送审记录，可以跳过取样和试跑。
-  inspect:
-    needs: check-trigger
-    if: needs.check-trigger.outputs.route == 'review'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      # engine/ 来自默认分支，snapshot/ 来自专家提交。分两次 checkout，是为了让 PR
-      # 可以修改科研材料，却无法用同一份提交替换负责检查这些材料的 Python 脚本。
-      - uses: actions/checkout@v4
-        with:
-          path: engine
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          path: snapshot
-          ref: ${{ needs.check-trigger.outputs.head }}
-          fetch-depth: 0
-          persist-credentials: false
-      # inspect_materials.py 读取题面和附件、抽样数据。有工具样例时，在临时 Docker
-      # 容器中按原样试跑，只读挂载 tools/ 和 data/。此作业只持有仓库读权限。
-      - name: Inspect scientific materials at the submitted commit
-        env:
-          BASE: ${{ needs.check-trigger.outputs.base }}
-          SCI2ENV_DATA_HOSTS: ${{ vars.SCI2ENV_DATA_HOSTS }}
-          SCI2ENV_SMOKE_IMAGE: ${{ vars.SCI2ENV_SMOKE_IMAGE }}
-        working-directory: engine
-        run: python3 .github/scripts/inspect_materials.py ../snapshot "$BASE" ../materials.json
-      # 两个作业使用不同的 runner。用本次 run 的 artifact 传递 materials.json，
-      # 让后面的模型审核能引用文件路径、抽样结果和阻塞原因。
-      - uses: actions/upload-artifact@v4
-        with:
-          name: proposal-materials-${{ github.run_id }}
-          path: materials.json
-          retention-days: 1
-          overwrite: true
-
   proposal:
-    needs: [check-trigger, inspect]
-    # 三种情况需要继续：
-    #   - review，预检成功：读取报告，审核材料并决定是否送交领域评审人。
-    #   - review，预检作业失败：给 PR 留下故障提示，让维护者知道要重跑哪一步。
-    #   - decision，预检已跳过：处理评审人对已送审版本的裁决。
-    # always() 让 GitHub 在依赖作业失败或跳过时仍检查上述条件；取消运行时停止回写。
-    if: >-
-      always() && !cancelled() && needs.check-trigger.result == 'success' &&
-      (needs.check-trigger.outputs.route == 'decision' ||
-       (needs.check-trigger.outputs.route == 'review' &&
-        (needs.inspect.result == 'success' || needs.inspect.result == 'failure')))
+    needs: check-trigger
+    if: needs.check-trigger.outputs.route != ''
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -135,36 +85,28 @@ jobs:
       PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
       REVIEW_HEAD: ${{ needs.check-trigger.outputs.head }}
     steps:
-      # 此作业能发 PR 评论，因此只检出默认分支的代码。读取预检作业上传的报告
-      # 即可完成审核，无需在持有写权限的 runner 上执行专家提交的脚本。
+      # 仅检出可信工作流代码。专家提交的 Markdown 按固定提交从 Git 读取。
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        if: needs.inspect.result == 'success'
-        with:
-          name: proposal-materials-${{ github.run_id }}
-          path: report
       - uses: astral-sh/setup-uv@v6
-      # Only expose the selected gateway credential to the scientific review step.
-      # The lookup reads the same trusted checkout as evaluate and local calibration.
+      # 仅在文本评审步骤提供所选网关的密钥。人工裁决使用既有评审记录。
       - name: Select proposal gateway credential
         id: gateway
         if: needs.check-trigger.outputs.route == 'review'
-        working-directory: .github/scripts
+        working-directory: ci_checks
         env:
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
         run: |
-          uv run --locked python -c 'from proposal_feedback import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
+          uv run --locked python -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
       # evaluate 先读机器人以往的版本记录。对新的材料版本，用模型比较题面、
-      # 参考解和评分依据；普通重复事件复用已有反馈。收到人工裁决时，只核验
+      # 参考方法和评分说明。重复事件复用已有反馈。收到人工裁决时，只核验
       # 评审人、送审版本和理由。两条路径都把待发评论写到 runner 的临时文件。
       - name: Evaluate proposal or validate human decision
         id: evaluate
         env:
           GH_TOKEN: ${{ github.token }}
-          INSPECT_RESULT: ${{ needs.inspect.result }}
           SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
           SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
