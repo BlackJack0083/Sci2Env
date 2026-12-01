@@ -2,13 +2,13 @@
 
 用一条 Draft PR 把专家原创的科研提案迭代成可验证的 Harbor 任务。GitHub Actions 负责协作和检查，Python 工具使用 uv 管理。
 
-## 提交第一道题
+## 从专家表单到初始 Draft PR
 
-1. 在 `tasks/<domain>/<field>/<task-name>/` 建立任务。例如 `tasks/physical-sciences/astronomy/stellar-period/`。目录名使用小写英文、数字和连字符。
-2. 将专家原稿保存为 `instruction.md` 或 `instruction.docx`，随附本题已有的科研数据、参考方法、工具和评分依据，向默认分支开 **Draft PR**。专家答案和评分参考值请放在相应的参考材料中。
-3. 打开、重开、转回 Draft 或推送提交时，Actions 读取 Git 中这一版任务材料，进行数据抽样、适用的工具试跑和 Agent 自检。PR 评论会指出需要专家补充的文件和内容。专家在原分支推送修改即可。
-4. 材料和 Agent 自检通过后，系统自动按路径中的 `<field>` 选择独立评审人并在 PR 通知。获派者根据评论中的版本指令回复 `/approve`、`/revise` 或 `/decline`，下一行写理由。重复事件会复用当前反馈和分派记录。
-5. 获批后在原任务目录继续实现 Harbor 包。专家初次提交材料时可以只有原稿和附件。包的配置或 Dockerfile 引入后，CI 检查 Harbor 包结构及八项上游规则。专家确认后将原 PR 转 Ready，由维护者组织最终验收。
+1. 专家在上游表单填写科学问题、输入数据、依赖工具、预期产出和难点，并提供原稿、附件或数据引用。
+2. 表单系统将本题材料整理成一个文件夹，保留数据、工具和参考结果的文件名及相对引用。在仓库中提交到 `tasks/<domain>/<field>/<task-name>/`，向默认分支创建一条 Draft PR。每条 PR 对应一道题。表单和创建 PR 的集成由上游团队负责。
+3. Sci2Env 从 Draft PR 事件开始工作。Node 1 按提交版本读取任务文件，进行材料预检和 Agent 自检，在 PR 中指出需补齐的内容。补充材料推送到同一分支后自动复检。
+4. 材料就绪后，系统按目录中的 `<field>` 通知独立评审人。获派者按评论中的版本指令回复 `/approve`、`/revise` 或 `/decline` 并写明理由。
+5. 获批后在原任务目录继续实现 Harbor 包。实现阶段加入 `task.toml`、Dockerfile 和可运行的解题及评测脚本，再运行包检查和验收。
 
 Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubrics/task-proposal.md)，固定自上游提交 `3a89611`，许可证见 [LICENSE.tbs](ci_checks/LICENSE.tbs)。模型按原模板复述问题、分析七项标准的正反依据，并给出五档结论和理由。[Sci2Env 材料补充](rubrics/proposal-materials.md) 单独规定数据、工具、参考方法与计算条件的证据。科学意见为 Accept、Strong Accept 或 Uncertain 且材料核验通过时自动进入人工评审。Uncertain 表示该科学问题需要领域专家裁决。Reject、Strong Reject 或材料有阻塞时，意见回到原 Draft PR。改 rubric 或模型配置后，在下一次有效的 Draft PR 事件重新检查；已送审的旧配置不能直接批准。配置变更本身不会批量扫描现有 PR。若网关沿用同一模型别名，请维护者同步更新 `SCI2ENV_MODEL_REVISION` 以标识部署版本。
 
@@ -20,7 +20,25 @@ Node 1 实际发送给模型的科学审核标准是 [TBS 的完整原文](rubri
 
 ### 材料放在哪里
 
-原稿与后续 Harbor 任务共用同一目录。按题目需要附上 `environment/env_requirements.md`、`data/`、`tools/`、`solution/`、`tests/` 或 `authoring/`。送审前应具备任务说明、计算条件、参考方法和预期结果、评分依据，以及所需数据和工具的可核验证据。受限材料的摘录须获准发往所配模型网关。Node 1 用提交中的材料文件和预检证据识别版本。`task.toml` 和两个标准 Dockerfile 归入实现检查。
+以河流裁弯事件目录任务为例，表单生成的初始 PR 可以包含以下材料。文件名为示例，参考方法和评分标准可提交文档或已有脚本。
+
+```text
+tasks/earth-sciences/geosciences/river-cutoff-catalogue/
+├── instruction.md                  # 专家题面，也接受 instruction.docx
+├── environment/env_requirements.md # 软件、版本、运行条件
+├── data/                           # 解题时可见的输入数据和参数
+│   └── download.md                 # 大文件可提供下载地址及对应文件名
+├── tools/                          # 可选，脚本、CLI 示例、Skill 或 MCP 说明
+├── solution/
+│   ├── solution.md                 # 专家参考步骤，或已有 solve.py / solve.sh
+│   └── expected/                   # 参考输出及其对应的输入
+├── tests/
+│   ├── verification.md             # 指标、比较规则、容差、通过条件，或已有评分脚本
+│   └── reference/                  # 仅供评分的标注或实测值（如有）
+└── authoring/                      # 可选，hint.md、provenance/、evidence/
+```
+
+题面引用实际输入路径；专家答案和评分参考值保存在相应的参考材料中。受限材料的摘录须获准发往所配模型网关。Node 1 用提交中的材料文件和预检证据识别版本。
 
 - 数据预检会在小样例上检查 CSV/TSV、JSON/JSONL、FITS 和 NumPy（本地 NPY/NPZ）文件。报告说明读了哪些列、记录或数组头。完整性、科学标注正确性和全量解题在后续验证。
 - 大文件可列入 data/download.md，或提案的“数据集”小节；公开 HTTPS 来源及跳转目标由维护者在 SCI2ENV_DATA_HOSTS 配置。对允许的来源做有限读取和格式探测。私有对象、登录页面或尚未支持的格式，需要接入读取器或补交获授权的可核验样例，不能据链接认定可用。
