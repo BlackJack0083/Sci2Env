@@ -94,9 +94,7 @@ def self_check(endpoint, revision, seen, allow_model, report):
     if "needs-materials" in seen:
         return False
     head = revision["head"]
-    originals = [report["sources"].get(name, {}).get("excerpt", "").strip() for name in DRAFTS]
-    template = Path("templates/instruction.md").read_text().strip()
-    if not any(text and text != template for text in originals):
+    if not any(report["sources"].get(name, {}).get("excerpt", "").strip() for name in DRAFTS):
         post(endpoint, "请填写专家原稿；提交新版本后会自动重新检查。")
         return False
     issues = report["issues"]

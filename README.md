@@ -5,7 +5,7 @@
 ## 提交第一道题
 
 1. 在 `tasks/<domain>/<field>/<task-name>/` 建立任务。例如 `tasks/physical-sciences/astronomy/stellar-period/`。目录名使用小写英文、数字和连字符。
-2. 将专家原稿保存为 `instruction.md` 或 `instruction.docx`，随附本题已有的科研数据、参考方法、工具和评分依据，向默认分支开 **Draft PR**。Markdown 原稿可参考[任务说明模板](templates/instruction.md)。专家答案和评分参考值请放在相应的参考材料中。
+2. 将专家原稿保存为 `instruction.md` 或 `instruction.docx`，随附本题已有的科研数据、参考方法、工具和评分依据，向默认分支开 **Draft PR**。专家答案和评分参考值请放在相应的参考材料中。
 3. 打开、重开、转回 Draft 或推送提交时，Actions 读取 Git 中这一版任务材料，进行数据抽样、适用的工具试跑和 Agent 自检。PR 评论会指出需要专家补充的文件和内容。专家在原分支推送修改即可。
 4. 材料和 Agent 自检通过后，系统自动按路径中的 `<field>` 选择独立评审人并在 PR 通知。获派者根据评论中的版本指令回复 `/approve`、`/revise` 或 `/decline`，下一行写理由。重复事件会复用当前反馈和分派记录。
 5. 获批后在原任务目录继续实现 Harbor 包。专家初次提交材料时可以只有原稿和附件。包的配置或 Dockerfile 引入后，CI 检查 Harbor 包结构及八项上游规则。专家确认后将原 PR 转 Ready，由维护者组织最终验收。

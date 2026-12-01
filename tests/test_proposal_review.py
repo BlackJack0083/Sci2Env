@@ -155,7 +155,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertNotIn("submitted", self.states())
         self.assertIn("缺少独立评审人", self.comments[-1]["body"])
 
-    def test_empty_or_unchanged_template_cannot_submit(self):
+    def test_empty_expert_draft_cannot_submit(self):
         self.text = " "
         self.event("opened")
         self.event("synchronize")
