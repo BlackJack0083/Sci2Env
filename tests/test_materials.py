@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import zipfile
 
-from scripts.inspect_materials import data_urls, inspect, probe_url, tool_example
+from scripts.inspect_materials import data_sample, data_urls, inspect, probe_url, tool_example
 
 
 class MaterialsTest(unittest.TestCase):
@@ -93,6 +93,12 @@ class MaterialsTest(unittest.TestCase):
             summary = probe_url(urls[0], {"science.example"})
         self.assertIn("time, flux", summary)
         self.assertIn("SHA256", summary)
+
+    def test_pdb_coordinates_are_sampled(self):
+        pdb = b"ATOM      1  CA  GLY A   1      11.104  13.207   2.100  1.00 20.00           C\n"
+        self.assertIn("1 条坐标", data_sample("input.pdb", pdb))
+        with self.assertRaises(ValueError):
+            data_sample("input.pdb", b"not coordinates")
 
     def test_documented_tool_example_has_an_assertion(self):
         self.write("tools/README.md", "## 调用示例\n```sh\necho 4\n```\n## 预期输出\n```text\n4\n```")

@@ -61,9 +61,19 @@ def data_sample(name, raw, partial=False):
         if not count:
             raise ValueError("缺少可解析数据行")
         return f"已解析样例 {count} 行；列名 " + ", ".join(header)[:400]
+    if suffix == ".pdb":
+        records = raw.rpartition(b"\n")[0] if partial else raw
+        atoms = [line for line in records.splitlines() if line.startswith((b"ATOM  ", b"HETATM"))]
+        if not atoms:
+            raise ValueError("PDB 样例内没有可核验的原子坐标")
+        for atom in atoms[:8]:
+            for start in (30, 38, 46):
+                float(atom[start:start + 8])
+        return f"PDB 样例含 {len(atoms)} 条原子记录，已解析前 {min(8, len(atoms))} 条坐标"
     if suffix == ".json" and not partial:
         value = json.loads(raw)
-        return f"JSON 可解析，顶层类型 {type(value).__name__}"
+        keys = list(value)[:20] if isinstance(value, dict) else []
+        return f"JSON 可解析，顶层类型 {type(value).__name__}，字段 {', '.join(keys)[:400]}"
     if suffix in {".fits", ".fit"}:
         if len(raw) < 2880 or not raw.startswith(b"SIMPLE  ="):
             raise ValueError("FITS 主头或首块无效")
@@ -187,6 +197,18 @@ def data_urls(name, text):
     return links
 
 
+def material_role(name):
+    if name in DRAFTS:
+        return "instruction"
+    for folder, role in (("solution/expected/", "expected"), ("tests/reference/", "reference"),
+                         ("solution/", "solution"), ("tests/", "verification"),
+                         ("environment/", "environment"), ("data/", "input"),
+                         ("tools/", "tool"), ("authoring/", "authoring")):
+        if name.startswith(folder):
+            return role
+    return "attachment"
+
+
 def inspect(repo, task, head, hosts, image):
     root = repo / task
     entries = git(repo, "ls-tree", "-rz", f"{head}:{task}").rstrip("\0").split("\0")
@@ -202,12 +224,14 @@ def inspect(repo, task, head, hosts, image):
     # Only regular committed files. Do not follow submitted symlinks or submodules.
     tool_files = []
     count = 0
-    for name, mode, _ in sorted(tracked, key=lambda row: (row[0] not in DRAFTS, row[0])):
+    core_docs = {*DRAFTS, "environment/env_requirements.md", "solution/solution.md",
+                 "tests/verification.md", "data/download.md", "tools/README.md", "authoring/hint.md"}
+    for name, mode, _ in sorted(tracked, key=lambda row: (row[0] not in core_docs, row[0])):
         path = root / name
         if mode not in ("100644", "100755") or not path.is_file() or path.resolve() != path:
             issues.append(f"{name}：材料必须是实际文件或受控数据引用")
             continue
-        source = sources[name] = {"bytes": path.stat().st_size}
+        source = sources[name] = {"bytes": path.stat().st_size, "role": material_role(name)}
         suffix = path.suffix.lower()
         try:
             if path.stat().st_size == 0:
@@ -225,6 +249,8 @@ def inspect(repo, task, head, hosts, image):
                     except (ValueError, OSError, csv.Error) as error:
                         issues.append(f"{name}：{error if isinstance(error, ValueError) else '无法读取下载样例'}")
                 source["excerpt"] = excerpt(path)
+                source["excerpt_limited"] = len(source["excerpt"]) >= TEXT_LIMIT
+                count += len(source["excerpt"])
             elif suffix == ".txt" and name.startswith("data/"):
                 value = excerpt(path)
                 if not value.strip():
@@ -249,6 +275,15 @@ def inspect(repo, task, head, hosts, image):
         except (UnicodeError, OSError, ValueError, SyntaxError, KeyError, csv.Error, ET.ParseError, zipfile.BadZipFile) as error:
             issues.append(f"{name}：{str(error)[:250]}")
     for name, source in sources.items():
+        if name in DRAFTS:
+            # Only check literal packaged data paths. Runtime paths, patterns and output names
+            # can be created later; an external input can instead be named in download.md.
+            downloads = sources.get("data/download.md", {}).get("excerpt", "")
+            for ref in re.findall(r"`(data/[^`\n]+)`", source.get("excerpt", "")):
+                if not re.fullmatch(r"data/(?:[\w.-]+/)*[\w.-]+\.[\w-]+", ref):
+                    continue
+                if ref not in sources and not re.search(r"(?<![\w.-])" + re.escape(ref[5:]) + r"(?![\w.-])", downloads):
+                    issues.append(f"{name}：输入 {ref} 缺少对应文件或下载记录")
         if Path(name).suffix.lower() == ".md":
             for link in re.findall(r"\[[^\]]+\]\(([^)\s]+)\)", source.get("excerpt", "")):
                 loc = urlsplit(link.strip("<>"))
@@ -263,6 +298,7 @@ def inspect(repo, task, head, hosts, image):
                 sources[entry]["scope"] = "材料存在阻塞，工具样例尚未运行"
             else:
                 smoke(root, image, command)
+                sources[entry]["smoke_passed"] = True
                 sources[entry]["sample"] = "隔离运行专家样例，退出码 0；覆盖范围限于该样例"
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             issues.append(f"tools/：{error}")

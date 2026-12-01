@@ -86,7 +86,7 @@ def assess(report):
             if key == "data":
                 verified = item.get("samples") or (row["source"].startswith("data/") and item.get("sample"))
             else:
-                verified = row["source"].startswith("tools/") and item.get("sample")
+                verified = row["source"].startswith("tools/") and item.get("smoke_passed") is True
             if row["required"] and row["status"] == "pass" and not verified:
                 row = {**row, "status": "revise", "request":
                        "请在 Node 1 提供可读取的数据及来源。" if key == "data" else
