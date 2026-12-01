@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from .task_layout import DRAFTS, TASK_FILE, material_version
+from .inspect_materials import DRAFTS, PACKAGE_FILES, TASK_FILE
 from .proposal_feedback import feedback, judge_identity
 
 
@@ -59,7 +59,7 @@ def decision_ref(record):
     return record["head"] if number == 1 else f"{record['head']} r{number}"
 
 
-def decide(endpoint, event, record, path, tree, author, eligible, emit):
+def decide(endpoint, event, record, path, author, eligible, emit):
     lines = event["comment"]["body"].strip().splitlines()
     command, *args = lines[0].split()
     if command not in VERDICTS:
@@ -67,7 +67,7 @@ def decide(endpoint, event, record, path, tree, author, eligible, emit):
     actor = event["comment"]["user"]["login"].lower()
     if record.get("state") != "submitted" or actor != record["reviewer"] or actor == author or actor not in eligible:
         return emit(endpoint, "当前没有分配给你的待审提案。")
-    if args != decision_ref(record).split() or record["path"] != path or record.get("tree") != tree:
+    if args != decision_ref(record).split() or record["path"] != path:
         return emit(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请使用新版本的自动送审记录。")
     if not "\n".join(lines[1:]).strip():
         return emit(endpoint, "请在命令下一行写明人工评审理由。")
@@ -79,18 +79,27 @@ def material_report():
     return json.loads(Path("report/materials.json").read_text())
 
 
-def proposal_tree(repo, head, task):
-    """Resolve the committed proposal directory, including every nested attachment."""
-    sha = head
-    for part in task.split("/"):
-        entries = api(f"{repo}/git/trees/{sha}")["tree"]
-        sha = next((e["sha"] for e in entries if e["path"] == part and e["type"] == "tree"), None)
-        if not sha:
-            return None
-    listing = api(f"{repo}/git/trees/{sha}?recursive=1")
-    if listing.get("truncated"):
-        raise ValueError("Cannot verify an incomplete file listing")
-    return material_version((e["path"], e["mode"], e["sha"]) for e in listing["tree"] if e["type"] != "tree")
+def same_materials(repo, record, head, task):
+    """Reuse a review when GitHub shows only unrelated or build-file changes."""
+    if record.get("path") != task:
+        return False
+    if record["head"] == head:
+        return True
+    try:
+        comparison = api(f"{repo}/compare/{record['head']}...{head}?per_page=1")
+    except subprocess.CalledProcessError:
+        # A force-push can make the old commit unavailable. Require a fresh review.
+        return False
+    files = comparison["files"]
+    # GitHub returns at most 300 paths. A partial diff cannot establish equivalence.
+    if comparison["status"] != "ahead" or len(files) >= 300:
+        return False
+    prefix = task + "/"
+    for change in files:
+        for name in (change["filename"], change.get("previous_filename", "")):
+            if name.startswith(prefix) and name[len(prefix):] not in PACKAGE_FILES:
+                return False
+    return True
 
 
 def self_check(endpoint, revision, seen, allow_model, report, emit):
@@ -161,12 +170,9 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
     if comment_event:
         if any(r.get("source_comment") == event["comment"]["id"] for r in log):
             return
-        tree = proposal_tree(repo, head, task)
-        if tree is None:
-            return emit(endpoint, "当前提交缺少对应的提案材料。")
-        if registered.get("judge") != judge or registered.get("tree") != tree:
+        if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
             return emit(endpoint, "材料或审核配置已变更，请等待新版材料检查和自动分派。")
-        return decide(endpoint, event, review, task, tree, author, reviewer_pool(task), emit)
+        return decide(endpoint, event, review, task, author, reviewer_pool(task), emit)
     if inspection_failed:
         if not any(r["state"] == "inspection-error" and r.get("head") == head for r in cycle):
             emit(endpoint, f"提交 `{head}` 的预检作业失败，请维护者查看 Actions 运行日志后重试。",
@@ -177,14 +183,14 @@ def process(event, repo, emit=post, pinned_head=None, inspection_failed=False):
         return emit(endpoint, "请在任务目录中提供专家原稿 instruction.md 或 instruction.docx。")
     if report["task"] != task or report["head"] != head:
         raise ValueError("Inspection report does not match the submitted revision")
-    tree = report["tree"]
     sample = json.dumps([report["sources"], report["issues"]], sort_keys=True).encode()
     evidence = hashlib.sha256(sample).hexdigest()
-    revision = {"head": head, "path": task, "tree": tree, "evidence": evidence, "judge": judge}
+    revision = {"head": head, "path": task, "evidence": evidence, "judge": judge}
     # A manual retry may revisit an automated revision request on this version.
     # Start a fresh cycle so an older verdict cannot authorize a later decision.
     retry_revision = manual and not review and any(r["state"] == "needs-materials" for r in cycle)
-    if retry_revision or any(registered.get(key) != revision[key] for key in ("path", "tree", "evidence", "judge")):
+    if (retry_revision or registered.get("evidence") != evidence or registered.get("judge") != judge
+            or not same_materials(repo, registered, head, task)):
         emit(endpoint, f"已登记专家材料 `{task}/`，提交 `{head}`。"
              f"审核标准 `{judge['rubric_sha256'][:12]}`，模型 `{judge['model'] or '未配置'}`。",
              {**revision, "state": "registered"})

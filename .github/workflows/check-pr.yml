@@ -17,14 +17,53 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Test proposal decisions
         run: uv run --locked python -m unittest discover -s tests
-      # A proposal can contain the expert's instructions, data, and tools before
-      # there is a Harbor package. Export a directory only for a validated package.
-      - name: Validate changed task files
+      # Experts submit instructions and attachments before a runnable package exists.
+      # Only export a directory for shell checks once package configuration is present.
+      - name: Detect and validate the changed task directory
         id: package
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          task_dir=$(uv run --locked python scripts/check_pr.py "$BASE" HEAD)
+          git diff --name-only --no-renames -z "$BASE" HEAD -- tasks/ > "$RUNNER_TEMP/task-files"
+          slug='[a-z0-9]+(-[a-z0-9]+)*'
+          pattern="^(tasks/$slug/$slug/$slug)/(.+)$"
+          task_dir=''
+          package=false
+          while IFS= read -r -d '' file; do
+            case "$file" in tasks/README.md|tasks/dataset.toml) continue ;; esac
+            if ! [[ "$file" =~ $pattern ]]; then
+              echo "::error::Expected tasks/<domain>/<field>/<task-name>/<file>"
+              exit 1
+            fi
+            dir=${BASH_REMATCH[1]}
+            if [[ -n "$task_dir" && "$task_dir" != "$dir" ]]; then
+              echo "::error::Submit one scientific task per PR."
+              exit 1
+            fi
+            task_dir=$dir
+            case "${file#"$dir"/}" in
+              task.toml|environment/Dockerfile|tests/Dockerfile) package=true ;;
+            esac
+          done < "$RUNNER_TEMP/task-files"
+          [[ -n "$task_dir" ]] || exit 0
+
+          if ! { [[ -f "$task_dir/instruction.md" && ! -L "$task_dir/instruction.md" ]] ||
+                 [[ -f "$task_dir/instruction.docx" && ! -L "$task_dir/instruction.docx" ]]; }; then
+            echo "::error::Missing instruction.md or instruction.docx in $task_dir"
+            exit 1
+          fi
+          [[ "$package" == true || -f "$task_dir/task.toml" ]] || exit 0
+
+          if [[ -n "$(find "$task_dir" -type l -print -quit)" ]]; then
+            echo "::error::Package contains a symbolic link in $task_dir"
+            exit 1
+          fi
+          for file in task.toml instruction.md environment/Dockerfile tests/Dockerfile tests/test.sh solution/solve.sh; do
+            if [[ ! -f "$task_dir/$file" ]]; then
+              echo "::error::Missing $task_dir/$file"
+              exit 1
+            fi
+          done
           echo "task_dir=$task_dir" >> "$GITHUB_OUTPUT"
 
       # Read the checks from the PR base and apply them to the proposed task.

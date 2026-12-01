@@ -1,6 +1,6 @@
 # Harbor 任务包静态检查
 
-八个 shell 脚本均逐字取自 [Terminal-Bench-Science 的 ci_checks](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c/ci_checks)，许可证见 [LICENSE.tbs](LICENSE.tbs)。脚本由 `scripts/check_pr.py` 对本 PR 的任务目录调用。
+八个 shell 脚本均逐字取自 [Terminal-Bench-Science 的 ci_checks](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c/ci_checks)，许可证见 [LICENSE.tbs](LICENSE.tbs)。由 [PR 工作流](../.github/workflows/check-pr.yml) 直接调用，参数是本次变更的任务目录。
 
 | 检查 | 检查范围 |
 |---|---|

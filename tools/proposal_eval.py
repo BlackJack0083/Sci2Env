@@ -19,7 +19,7 @@ def load_cases(path):
         issues = case.get("issues", [])
         contents = json.dumps([sources, issues], sort_keys=True).encode()
         digest = hashlib.sha256(contents).hexdigest()[:40]
-        report = {"task": bundle["task"], "head": digest, "tree": digest,
+        report = {"task": bundle["task"], "head": digest,
                   "sources": sources, "issues": issues}
         targets = case["expected_checks"]
         if (case["expected"] not in {"pass", "revise"} or not targets

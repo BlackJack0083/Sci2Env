@@ -17,7 +17,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
 
-from .task_layout import DRAFTS, PACKAGE_FILES, TASK_FILE, material_version
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
+PACKAGE_FILES = {"task.toml", "environment/Dockerfile", "tests/Dockerfile"}
+DRAFTS = ("instruction.md", "instruction.docx")
 
 
 SAMPLE_BYTES = 65536
@@ -215,18 +218,17 @@ def inspect(repo, task, head, hosts, image):
     tracked = []
     for entry in entries:
         meta, name = entry.split("\t", 1)
-        mode, _, sha = meta.split()
+        mode = meta.split()[0]
         if name not in PACKAGE_FILES:
-            tracked.append((name, mode, sha))
-    tree = material_version(tracked)
-    report = dict(head=head, task=task, tree=tree, sources={}, issues=[])
+            tracked.append((name, mode))
+    report = dict(head=head, task=task, sources={}, issues=[])
     sources, issues = report["sources"], report["issues"]
     # Only regular committed files. Do not follow submitted symlinks or submodules.
     tool_files = []
     count = 0
     core_docs = {*DRAFTS, "environment/env_requirements.md", "solution/solution.md",
                  "tests/verification.md", "data/download.md", "tools/README.md", "authoring/hint.md"}
-    for name, mode, _ in sorted(tracked, key=lambda row: (row[0] not in core_docs, row[0])):
+    for name, mode in sorted(tracked, key=lambda row: (row[0] not in core_docs, row[0])):
         path = root / name
         if mode not in ("100644", "100755") or not path.is_file() or path.resolve() != path:
             issues.append(f"{name}：材料必须是实际文件或受控数据引用")

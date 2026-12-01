@@ -48,7 +48,7 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual(r["sources"]["solution/method.md"]["excerpt"], "用参考星校正")
         self.write("data/light.csv", "time,flux\n0,3,4\n")
         new = self.report()
-        self.assertNotEqual(new["tree"], r["tree"])
+        self.assertNotEqual(new["head"], r["head"])
         self.assertTrue(any("列数" in msg for msg in new["issues"]))
 
     def test_draft_workflow_accepts_word_original_without_harbor_package(self):
@@ -59,7 +59,6 @@ class MaterialsTest(unittest.TestCase):
         base = self.git("rev-parse", "HEAD")
         self.report()
         engine = Path(__file__).resolve().parents[1]
-        subprocess.run([sys.executable, str(engine / "scripts/check_pr.py"), base, "HEAD"], cwd=self.repo, check=True)
         output = self.repo / "report.json"
         subprocess.run([sys.executable, "-m", "scripts.inspect_materials", str(self.repo), base, str(output)],
                        cwd=engine, check=True)
@@ -68,13 +67,13 @@ class MaterialsTest(unittest.TestCase):
         self.assertEqual(report["issues"], [])
         self.assertEqual(report["sources"]["instruction.docx"]["excerpt"], "专家原稿")
 
-    def test_build_config_does_not_change_reviewed_material_version(self):
+    def test_build_config_is_excluded_from_review_sources(self):
         original = self.report()
         self.write("environment/Dockerfile", "FROM scratch")
-        self.assertEqual(self.report()["tree"], original["tree"])
+        self.assertEqual(self.report()["sources"], original["sources"])
         self.write("solution/solve.sh", "echo 3")
         updated = self.report()
-        self.assertNotEqual(updated["tree"], original["tree"])
+        self.assertNotEqual(updated["sources"], original["sources"])
         self.assertIn("solution/solve.sh", updated["sources"])
 
     def test_review_committed_input_expected_output_and_grading_reference(self):

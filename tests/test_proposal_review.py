@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from scripts.proposal_feedback import CRITERIA, SCIENCE_CRITERIA, feedback
-from scripts.task_layout import material_version
 from scripts.proposal_review import evaluate, process, publish, records
 
 
@@ -20,6 +19,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.task = "tasks/physical-sciences/astronomy/demo"
         self.head = "a" * 40
         self.blob = "b" * 40
+        self.comparison = {"status": "ahead", "files": [{"filename": self.task + "/instruction.md"}]}
         self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
         self.clock = 0
@@ -34,7 +34,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.model = self.enter(patch("scripts.proposal_review.feedback", return_value=(True, "已检查材料")))
 
     def report(self):
-        return {"task": self.task, "head": self.head, "tree": material_version([("instruction.md", "100644", self.blob)]), "sources": {
+        return {"task": self.task, "head": self.head, "sources": {
             "instruction.md": {"excerpt": self.text}, "solution/solution.md": {"excerpt": "复现步骤"}},
             "issues": self.issues}
 
@@ -54,12 +54,8 @@ class ProposalEventsTest(unittest.TestCase):
             return self.pr()
         if "/files?" in url:
             return [[{"filename": self.task + "/instruction.md", "status": "added", "sha": self.blob}]]
-        if url.endswith("/git/trees/folder3?recursive=1"):
-            return {"tree": [{"type": "blob", "path": "instruction.md", "mode": "100644", "sha": self.blob}]}
-        for i, part in enumerate(self.task.split("/")):
-            parent = self.head if i == 0 else f"folder{i - 1}"
-            if url.endswith("/git/trees/" + parent):
-                return {"tree": [{"type": "tree", "path": part, "sha": f"folder{i}"}]}
+        if "/compare/" in url:
+            return self.comparison
         if "/contents/" in url:
             return {"content": base64.b64encode(self.text.encode()).decode(), "sha": self.blob}
         if "/comments?" in url:
@@ -128,11 +124,30 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("opened")
         self.event("synchronize")
         submitted = self.head
+        self.comparison["files"] = [{"filename": self.task + "/environment/Dockerfile"}]
         self.head = "f" * 40
         self.event("synchronize")
         self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
         self.assertEqual(self.states()[-1], "approved")
         self.model.assert_called_once()
+
+    def test_moved_attachment_invalidates_decision_before_reinspection(self):
+        self.event("opened")
+        submitted = self.head
+        self.head = "f" * 40
+        self.comparison["files"] = [{"previous_filename": self.task + "/data/input.csv",
+                                     "filename": "archive/input.csv", "status": "renamed"}]
+        self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
+        self.assertNotIn("approved", self.states())
+        self.event("synchronize")
+        self.assertEqual(self.states().count("submitted"), 2)
+
+    def test_incomplete_comparison_requires_fresh_review(self):
+        self.event("opened")
+        self.head = "f" * 40
+        self.comparison["files"] = [{"filename": f"docs/{i}.md"} for i in range(300)]
+        self.event("synchronize")
+        self.assertEqual(self.states().count("submitted"), 2)
 
     def test_forged_assignment_has_no_effect(self):
         self.event("opened")
@@ -167,7 +182,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.model.return_value = False, "请补数据"
         self.event("opened")
         self.assertNotIn("submitted", self.states())
-        self.blob = "c" * 40
+        self.head = "c" * 40
         self.model.return_value = True, "材料齐全"
         self.event("synchronize")
         self.assertEqual(self.states()[-2:], ["feedback", "submitted"])

@@ -41,7 +41,7 @@ tasks/earth-sciences/geosciences/river-cutoff-catalogue/
 └── authoring/                      # 可选，hint.md、provenance/、evidence/
 ```
 
-题面引用实际输入路径；专家答案和评分参考值保存在相应的参考材料中。受限材料的摘录须获准发往所配模型网关。Node 1 用提交中的材料文件和预检证据识别版本。
+题面引用实际输入路径；专家答案和评分参考值保存在相应的参考材料中。受限材料的摘录须获准发往所配模型网关。送审记录使用 Git 提交 SHA。后续提交若改动本题的专家材料，就重新送审。仅修改任务外文件或本题的 `task.toml`、`environment/Dockerfile`、`tests/Dockerfile` 时，沿用原评审。预检证据或审核配置变化也会触发复审。
 
 - 数据预检会在小样例上检查 CSV/TSV、JSON/JSONL、FITS 和 NumPy（本地 NPY/NPZ）文件。报告说明读了哪些列、记录或数组头。完整性、科学标注正确性和全量解题在后续验证。
 - 大文件可列入 data/download.md，或提案的“数据集”小节；公开 HTTPS 来源及跳转目标由维护者在 SCI2ENV_DATA_HOSTS 配置。对允许的来源做有限读取和格式探测。私有对象、登录页面或尚未支持的格式，需要接入读取器或补交获授权的可核验样例，不能据链接认定可用。
@@ -107,12 +107,10 @@ uv run --locked python -m tools.proposal_eval --live
 
 ```sh
 uv sync --locked
-uv run --locked python scripts/check_pr.py origin/main HEAD
+uv run --locked python -m unittest discover -s tests
 ```
 
-`check_pr.py` 校验变更目录和必需文件。纯提案校验通过后没有输出。变更包含 `task.toml`、`environment/Dockerfile`、`tests/Dockerfile` 之一，或任务已有 `task.toml` 时，脚本要求任务包文件齐全，并输出任务目录。
-
-[PR 工作流](.github/workflows/check-pr.yml) 将这个目录传给八个 Shell 检查，逐项记录结果。在本地复现某一项时，把输出的目录作为参数，例如：
+[PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。变更涉及三个构建配置文件之一，或任务已有 `task.toml` 时，工作流先校验任务包必需文件，再把目录传给八个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
 
 ```sh
 bash ci_checks/check-separate-verifier.sh tasks/physical-sciences/astronomy/orbit
