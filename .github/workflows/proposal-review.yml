@@ -22,8 +22,10 @@ jobs:
       (github.event_name == 'pull_request_target' && github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     outputs:
+      approved: ${{ steps.gate.outputs.approved }}
       number: ${{ steps.resolve.outputs.number }}
       head: ${{ steps.resolve.outputs.head }}
     steps:
@@ -36,6 +38,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ACTION: ${{ github.event.action }}
           EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
@@ -49,11 +52,32 @@ jobs:
           {
             echo "number=$NUMBER"
             jq -r '"head=" + .head.sha' <<< "$pr"
+            if [[ "$ACTION" == synchronize ]] && jq -e 'any(.labels[]; .name == "proposal-approved ✅")' <<< "$pr" >/dev/null; then
+              echo "check_approval=true"
+            fi
           } >> "$GITHUB_OUTPUT"
+
+      # 提案已批准后，推送实现文件也会产生 synchronize。以批准时的提交为起点，
+      # 核对至当前 head 的全部材料变化。标签只用于定位候选 PR，不能单独证明材料仍然有效。
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.check_approval == 'true'
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        if: steps.resolve.outputs.check_approval == 'true'
+      - name: Check whether the approved proposal still covers this push
+        id: gate
+        if: steps.resolve.outputs.check_approval == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.resolve.outputs.number }}
+          REVIEW_HEAD: ${{ steps.resolve.outputs.head }}
+        run: uv run --locked --python 3.12 python .github/scripts/proposal_review.py gate
 
   review:
     needs: check-trigger
-    if: needs.check-trigger.outputs.number != ''
+    if: needs.check-trigger.outputs.number != '' && needs.check-trigger.outputs.approved != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -115,7 +139,7 @@ jobs:
           SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
         run: python3 ci_checks/rubric_review.py "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
 
-      # 对已评过的版本补齐送审记录；模型失败时发布可重试的提示。
+      # 按科学评审结论向作者发返修意见，或分派一名领域评审人。
       # 发布前再次核对 PR head，避免把旧版意见贴到新提交。
       - name: Format and post comment
         if: "!cancelled() && steps.round.outcome == 'success'"

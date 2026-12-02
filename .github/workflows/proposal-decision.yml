@@ -1,7 +1,7 @@
 name: Proposal decision
 
 # 领域评审人在送审通知指定的 PR 下给出裁决。首行是命令和版本，下一行是理由。
-# /approve 通过当前提案；/revise 要求专家修改后重审；/decline 记录拒绝。
+# /approve 通过当前提案；/revise 要求专家修改后重审；/decline 记录拒绝并关闭 PR。
 on:
   issue_comment:
     types: [created]
@@ -68,6 +68,14 @@ jobs:
         env:
           REVIEW_HEAD: ${{ steps.pr.outputs.head }}
         run: python3 .github/scripts/proposal_review.py labels
+
+      # 先贴拒绝标签并撤下本轮请求，再关闭 PR。重跑时核对已发布裁决的评论 ID，
+      # 即使上一次只执行到贴标签，这条命令仍可以完成关单。
+      - name: Close the declined proposal
+        if: steps.pr.outputs.head != '' && startsWith(github.event.comment.body, '/decline ')
+        env:
+          REVIEW_HEAD: ${{ steps.pr.outputs.head }}
+        run: python3 .github/scripts/proposal_review.py close
 
       - name: Acknowledge the reviewer's command
         if: steps.decision.outputs.verdict != ''

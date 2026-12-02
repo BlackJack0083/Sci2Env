@@ -6,10 +6,10 @@ Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务�
 
 1. 面向默认分支的新任务 PR 创建后自动进入提案评审。普通 PR 和草稿 PR 都支持，后续推送、重开或切换 Ready 状态时按已有记录判断是否需要重审。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（包括环境要求、参考方法、评分说明）。正文中的链接作为文本保留。
 2. 模型按 [TBS 提案 rubric](rubrics/task-proposal.md) 给出五档科学意见。若提案含有 `## Author Information`，科学评审会移除该章节，并使用 [作者匹配 rubric](rubrics/author-fit.md) 单独给出参考意见。
-3. 工作流在 PR 留下本轮模型意见并通过 GitHub 的 Reviewers 向一名独立领域评审人发出原生 review request。五档意见均交给人工裁决。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
-4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；模型部署或审核标准变更后重新评审。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
+3. 工作流在 PR 发布模型意见。`Strong Accept`、`Accept`、`Uncertain` 三档通过 GitHub Reviewers 请求一名独立领域评审人裁决。`Reject`、`Strong Reject` 两档在评论中 @ 提交专家返修，PR 保持打开。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
+4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；已批准的 PR 推送实现时，入口比较获批版本到当前提交的任务 Markdown。材料未变即跳过科学评审作业，混合提交中改了提案 Markdown 则重审。模型部署或审核标准变更后可手动触发重评。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
 
-PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后显示 `proposal-approved ✅`，拒绝后显示 `proposal-declined ❌`。工作流首次使用时创建相应的仓库标签。返修或修改已评审的 Markdown 后清除旧标签，只改构建文件可沿用原裁决。PR 评论保留每轮的提交版本、理由和评审记录。三个裁决命令都会撤下本轮提案请求；返修重新送审时再发起请求。若仅提交 GitHub 原生 review，系统会恢复仍待裁决的提案请求。
+PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后显示 `proposal-approved ✅`，人工 `/revise` 保持 PR 打开并提醒作者修改；人工 `/decline` 加上 `proposal-declined ❌` 并在撤下请求后关闭 PR。工作流首次使用时创建相应的仓库标签。返修或修改已评审的 Markdown 后清除旧标签，只改构建文件可沿用原裁决。PR 评论保留每轮的提交版本、理由和评审记录。三个裁决命令都会撤下本轮提案请求；返修重新送审时再发起请求。若仅提交 GitHub 原生 review，系统会恢复仍待裁决的提案请求。
 
 ### 维护者配置
 
@@ -44,7 +44,7 @@ tasks/earth-sciences/geography/river-cutoff-catalogue/
 | 节点 | 已接入 | 待接入 |
 | --- | --- | --- |
 | /task-proposal | 按提交读取提案 Markdown，按 TBS rubric 发布科学意见 | 真实网关联调 |
-| /proposal-review | 科学意见发布后分派、人工裁决、意见与送审版本关联、同 PR 返修 | 真实评审名单及现场联调 |
+| /proposal-review | 按模型意见返修或分派、人工裁决、意见与送审版本关联、同 PR 返修 | 真实评审名单及现场联调 |
 | /proposal-implement | 同一 PR 静态检查，获批任务包写回后的 CPU/GPU Docker 构建及 Harbor Oracle/Nop | 实现 Agent 自动生成并写回任务包 |
 | /pr-review | 当前提交的验证报告、实现 Agent 评审、普通模型试跑、领域和技术并审、终审、验收 Check | 真实名单和模型联调、环境版本登记 |
 
@@ -61,8 +61,8 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 | `ci_checks/check-separate-verifier.sh` | 原样使用，检查单独的 verifier 配置、镜像和产物路径 |
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/author-fit.md` | 提案审核沿用上游 task-proposal.md 和 author-fit.md。实现评审属于后续验收 |
-| `proposal-review.yml` | [proposal-review.yml](.github/workflows/proposal-review.yml) 监听 PR 更新或手动重试。合并本轮 Markdown，运行 rubric，发布科学意见并分派一名领域评审人 |
-| `approve-proposal.yml`、`decline-proposal.yml` | [proposal-decision.yml](.github/workflows/proposal-decision.yml) 监听 PR 评论中的 `/approve`、`/revise`、`/decline`，核对评审人、版本和理由，记录裁决并回收本轮 review request。专家在同一 PR 返修 |
+| `proposal-review.yml` | [proposal-review.yml](.github/workflows/proposal-review.yml) 监听 PR 更新或手动重试。合并本轮 Markdown，运行 rubric，发布科学意见，按档位通知作者返修或分派领域评审人 |
+| `approve-proposal.yml`、`decline-proposal.yml` | [proposal-decision.yml](.github/workflows/proposal-decision.yml) 监听 PR 评论中的 `/approve`、`/revise`、`/decline`，核对评审人、版本和理由，记录裁决并回收本轮 review request。`/revise` 在同一 PR 返修，`/decline` 关闭 PR |
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
 | `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；试跑归档按仓库的对象存储配置启用 |
 | [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |
@@ -80,7 +80,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 ### 任务包写回与运行验证
 
-专家提交材料后，人工评审只更新提案裁决和标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
+专家提交材料后，提案获批时记录裁决并更新标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
 
 1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
 2. Docker 任务在一次性 CPU 或 GPU runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU runner 尚未配置时，报告提示缺少资源。TPU 和显式指定其他后端的任务单独标记。

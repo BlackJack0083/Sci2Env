@@ -12,7 +12,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_review import main, prepare, proposal_markdown, publish, record_decision, records, sync_labels
+from proposal_review import close_declined, main, prepare, proposal_markdown, publish, record_decision, records, sync_labels
 from rubric_review import assess, review_model
 
 
@@ -27,6 +27,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.comments = []
         self.requests = set()
         self.draft = False
+        self.pr_state = "open"
         self.labels = {"science"}
         self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌"}
         self.clock = 0
@@ -44,7 +45,7 @@ class ProposalEventsTest(unittest.TestCase):
         return result
 
     def pr(self):
-        return {"number": 1, "state": "open", "draft": self.draft, "body": self.body,
+        return {"number": 1, "state": self.pr_state, "draft": self.draft, "body": self.body,
                 "requested_reviewers": [{"login": login} for login in self.requests],
                 "labels": [{"name": name} for name in self.labels],
                 "base": {"ref": "main"}, "head": {"sha": self.head},
@@ -53,6 +54,11 @@ class ProposalEventsTest(unittest.TestCase):
 
     def api(self, url, *args):
         if url.endswith("/pulls/1"):
+            if args:
+                self.assertEqual(args, ("-X", "PATCH", "-f", "state=closed"))
+                self.assertIn("proposal-declined ❌", self.labels)
+                self.assertNotIn("scientist", self.requests)
+                self.pr_state = "closed"
             return self.pr()
         if url.endswith("/requested_reviewers"):
             login = args[-1].removeprefix("reviewers[]=")
@@ -411,11 +417,89 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertNotIn("submitted", self.states())
         self.model.assert_not_called()
 
-    def test_negative_model_opinion_is_sent_for_human_review(self):
-        self.model.return_value = {"decision": "Reject", "review": "Missing verification criteria"}
+    def test_model_returns_proposal_to_author_then_uncertain_goes_to_reviewer(self):
+        for grade in ("Reject", "Strong Reject"):
+            with self.subTest(grade=grade):
+                self.head = ("b" if grade == "Reject" else "c") * 40
+                self.model.return_value = {"decision": grade, "review": "Missing verification criteria"}
+                self.event("synchronize")
+                self.sync()
+                self.assertEqual(self.states()[-1], "model-revision-requested")
+                self.assertFalse(self.requests)
+                self.assertIn("@author", self.comments[-1]["body"])
+                self.assertIn("Missing verification criteria", self.comments[-1]["body"])
+                count = len(self.comments)
+                self.event("synchronize")
+                self.assertEqual(len(self.comments), count)
+                self.assertEqual(self.pr_state, "open")
+        self.model.return_value = {"decision": "Uncertain", "review": "Needs domain expertise"}
+        self.head = "d" * 40
+        self.event("synchronize")
+        self.sync()
+        self.assertEqual(self.requests, {"scientist"})
+        self.assertEqual(self.states()[-1], "submitted")
+        self.assertEqual(self.model.call_count, 3)
+
+    def test_old_negative_feedback_releases_pending_reviewer(self):
         self.event("opened")
-        self.assertEqual(self.states()[-2:], ["feedback", "submitted"])
-        self.assertIn("Reject", str(self.comments))
+        self.sync()
+        self.comments[1]["body"] = self.comments[1]["body"].replace(', "grade": "Accept"', '').replace(
+            "**Accept**", "**Strong Reject**")
+        self.event("created", "scientist", command=f"/approve {self.head}\nGood.")
+        self.assertNotIn("approved", self.states())
+        self.event("synchronize")
+        self.sync()
+        self.assertEqual(self.states()[-1], "model-revision-requested")
+        self.assertFalse(self.requests)
+        self.model.assert_called_once()
+
+    def test_close_requires_matching_current_decline_and_can_retry(self):
+        repo = "repos/example/science"
+        def command(actor, comment_id):
+            return {"repository": {"default_branch": "main"}, "comment": {
+                "id": comment_id, "user": {"login": actor}, "body": f"/decline {self.head}\nOut of scope."}}
+        self.event("opened")
+        self.sync()
+        wrong = command("other", 42)
+        record_decision(wrong, repo, 1, self.head)
+        close_declined(wrong, repo, 1, self.head)
+        self.assertEqual(self.pr_state, "open")
+        decline = command("scientist", 43)
+        record_decision(decline, repo, 1, self.head)
+        self.sync()
+        record_decision(decline, repo, 1, self.head)
+        close_declined(wrong, repo, 1, self.head)
+        self.assertEqual(self.pr_state, "open")
+        old = self.head
+        self.head = "e" * 40
+        close_declined(decline, repo, 1, old)
+        close_declined(decline, repo, 1, self.head)
+        self.assertEqual(self.pr_state, "open")
+        self.head = old
+        close_declined(decline, repo, 1, self.head)
+        close_declined(decline, repo, 1, self.head)
+        self.assertEqual(self.states().count("declined"), 1)
+        self.assertEqual(self.pr_state, "closed")
+
+    def test_implementation_gate_compares_with_approved_revision(self):
+        self.model.return_value = {"decision": "Strong Accept", "review": "Good"}
+        self.event("opened")
+        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.head = "c" * 40
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            event = root / "event.json"
+            event.write_text("{}")
+            output = root / "output"
+            self.enter(patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": "example/science", "GITHUB_EVENT_PATH": str(event),
+                "RUNNER_TEMP": work, "GITHUB_OUTPUT": str(output), "PR_NUMBER": "1", "REVIEW_HEAD": self.head}))
+            with patch.object(sys, "argv", ["proposal_review.py", "gate"]):
+                self.comparison["files"] = [{"filename": self.task + "/tests/test.sh"}]
+                main()
+                self.comparison["files"].append({"filename": self.task + "/tests/verification.md"})
+                main()
+                self.assertEqual(output.read_text(), "approved=true\napproved=false\n")
 
     def test_unconfigured_gateway_and_public_outside_author(self):
         self.private = False
