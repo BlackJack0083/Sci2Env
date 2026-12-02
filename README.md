@@ -9,6 +9,8 @@ Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务�
 3. 工作流在 PR 留下本轮模型意见并分派独立领域评审人。五档意见均交给人工裁决。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
 4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；模型部署或审核标准变更后重新评审。维护者可以从 **Proposal and human review → Run workflow** 重试失败的审核。
 
+PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后显示 `proposal-approved ✅`，拒绝后显示 `proposal-declined ❌`。工作流首次使用时创建相应的仓库标签。返修或修改已评审的 Markdown 后清除旧标签，只改构建文件可沿用原裁决。PR 评论保留每轮的提交版本、理由和评审记录。
+
 ### 维护者配置
 
 - [评审人名单](.github/reviewer-pool.yml) 按征集表的 8 个一级大类分组，列出 50 个二级学科。中文注释对应原名，英文键用于任务路径和 Node 2 分派。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，使用 `reviewers_domain_backup`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。

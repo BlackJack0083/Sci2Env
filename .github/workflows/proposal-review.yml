@@ -7,7 +7,7 @@ name: Proposal and human review
 #   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录人工裁决。
 on:
   pull_request_target:
-    types: [opened, reopened, converted_to_draft, synchronize]
+    types: [opened, reopened, converted_to_draft, ready_for_review, synchronize]
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
     # 命令前缀只用于路由；评论人和送审版本由 proposal_review.py 根据分派记录核验。
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.draft &&
+      (github.event_name == 'pull_request_target' &&
        github.event.pull_request.base.ref == github.event.repository.default_branch) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        (startsWith(github.event.comment.body, '/approve ') ||
@@ -54,13 +54,17 @@ jobs:
           [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
           if ! jq -e --arg branch "$DEFAULT_BRANCH" --arg head "$EVENT_HEAD" \
-            '.state == "open" and .draft and .base.ref == $branch and ($head == "" or .head.sha == $head)' \
+            '.state == "open" and .base.ref == $branch and ($head == "" or .head.sha == $head)' \
             <<< "$pr" >/dev/null; then
             echo "PR no longer meets the review conditions at this revision."
             exit 0
           fi
           route=review
-          if [[ "$GITHUB_EVENT_NAME" == "issue_comment" ]]; then route=decision; fi
+          if ! jq -e '.draft' <<< "$pr" >/dev/null; then
+            route=labels
+          elif [[ "$GITHUB_EVENT_NAME" == "issue_comment" ]]; then
+            route=decision
+          fi
           {
             echo "route=$route"
             echo "number=$NUMBER"
@@ -105,6 +109,7 @@ jobs:
       # 评审人、送审版本和理由。两条路径都把待发评论写到 runner 的临时文件。
       - name: Evaluate proposal or validate human decision
         id: evaluate
+        if: needs.check-trigger.outputs.route != 'labels'
         env:
           GH_TOKEN: ${{ github.token }}
           SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
@@ -123,3 +128,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run --locked python .github/scripts/proposal_review.py publish
+      # 从机器人已发布的本轮人工裁决恢复标签。即使上次写标签失败，重跑也无需再次审批。
+      # 进入实现阶段后继续核对 Markdown 版本，单独推送构建文件可沿用批准标签。
+      - name: Sync proposal verdict labels
+        if: >-
+          !cancelled() && (needs.check-trigger.outputs.route == 'labels' ||
+          steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --locked python .github/scripts/proposal_review.py labels

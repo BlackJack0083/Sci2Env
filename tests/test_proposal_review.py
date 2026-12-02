@@ -8,10 +8,11 @@ import os
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_review import evaluate, process, publish, records
+from proposal_review import evaluate, process, publish, records, sync_labels
 from rubric_review import assess, review_model
 
 
@@ -24,6 +25,8 @@ class ProposalEventsTest(unittest.TestCase):
         self.comparison = {"status": "ahead", "files": [{"filename": self.task + "/instruction.md"}]}
         self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
+        self.labels = {"science"}
+        self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌"}
         self.clock = 0
         self.private = True
         config = {"SCI2ENV_REVIEWERS_BY_FIELD": '{"astronomy":["author","scientist"],"物理":["other"]}',
@@ -40,6 +43,7 @@ class ProposalEventsTest(unittest.TestCase):
 
     def pr(self):
         return {"number": 1, "state": "open", "draft": True, "body": self.body,
+                "labels": [{"name": name} for name in self.labels],
                 "base": {"ref": "main"}, "head": {"sha": self.head},
                 "author_association": "NONE", "user": {"login": "author"},
                 "updated_at": f"2026-12-01T10:00:{self.clock:02d}Z"}
@@ -67,6 +71,18 @@ class ProposalEventsTest(unittest.TestCase):
         if url.endswith("/git/blobs/" + self.blob) or url.endswith("/git/blobs/notes"):
             text = self.text if url.endswith(self.blob) else "复现步骤"
             return {"content": base64.b64encode(text.encode()).decode()}
+        if url.endswith("/labels?per_page=100"):
+            return [[{"name": name} for name in self.repo_labels]]
+        if "/labels/" in url:
+            self.assertEqual(args, ("-X", "DELETE"))
+            self.labels.remove(unquote(url.rsplit("/", 1)[1]))
+            return []
+        if url.endswith("/issues/1/labels"):
+            self.assertEqual(args[0], "-F")
+            name = args[1].removeprefix("labels[]=")
+            self.assertNotIn(name, self.labels)
+            self.labels.add(name)
+            return []
         if "/comments?" in url:
             return [list(self.comments)]
         self.assertTrue(url.endswith("/comments"))
@@ -88,6 +104,49 @@ class ProposalEventsTest(unittest.TestCase):
 
     def states(self):
         return [r["state"] for r in records(self.comments)]
+
+    def sync(self, head=None):
+        sync_labels({"repository": {"default_branch": "main"}}, "repos/example/science", 1, head or self.head)
+
+    def test_sidebar_shows_only_current_human_verdict(self):
+        self.event("opened")
+        self.sync()
+        self.assertEqual(self.labels, {"science"})
+        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.sync()
+        self.sync()
+        self.assertEqual(self.labels, {"science", "proposal-approved ✅"})
+        old_head = self.head
+        self.head = "c" * 40
+        self.comparison["files"] = [{"filename": self.task + "/environment/Dockerfile"}]
+        self.sync()
+        self.assertIn("proposal-approved ✅", self.labels)
+        self.comparison["files"] = [{"filename": self.task + "/instruction.md"}]
+        self.sync(old_head)
+        self.assertIn("proposal-approved ✅", self.labels)
+        self.sync()
+        self.assertEqual(self.labels, {"science"})
+        self.event("synchronize")
+        self.event("created", "scientist", command=f"/decline {self.head}\nInsufficient evidence.")
+        self.labels.add("proposal-approved ✅")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "proposal-declined ❌"})
+
+    def test_revision_request_clears_stale_labels(self):
+        self.event("opened")
+        self.event("created", "scientist", command=f"/revise {self.head}\nPlease clarify.")
+        self.labels.update(self.repo_labels)
+        self.sync()
+        self.assertEqual(self.labels, {"science"})
+
+    def test_first_approval_creates_repository_label(self):
+        self.repo_labels.clear()
+        self.event("opened")
+        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        with patch("proposal_review.subprocess.run") as create:
+            self.sync()
+        create.assert_called_once_with(["gh", "label", "create", "proposal-approved ✅", "--repo",
+                                       "example/science", "--color", "1a7f37", "--force"], check=True)
 
     def test_open_registers_and_reports_once(self):
         self.event("opened")

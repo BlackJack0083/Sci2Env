@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 import yaml
 
@@ -21,6 +22,7 @@ TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
 REVIEWER_POOL = yaml.safe_load((Path(__file__).resolve().parents[1] / "reviewer-pool.yml").read_text())
 MARKER = "<!-- sci2env-proposal "
 VERDICTS = {"/approve": "approved", "/revise": "revision-requested", "/decline": "declined"}
+VERDICT_LABELS = {"approved": "proposal-approved ✅", "declined": "proposal-declined ❌"}
 
 
 def api(endpoint, *args):
@@ -260,11 +262,43 @@ def publish(event, repo, number, head, output):
         post(f"{repo}/issues/{number}/comments", **comment)
 
 
+def sync_labels(event, repo, number, head):
+    """Reflect the last human verdict for this revision in the PR sidebar."""
+    pr = api(f"{repo}/pulls/{number}")
+    if (pr["state"] != "open" or pr["head"]["sha"] != head
+            or pr["base"]["ref"] != event["repository"]["default_branch"]):
+        return
+    issue = f"{repo}/issues/{number}"
+    current = {label["name"] for label in pr["labels"]} & set(VERDICT_LABELS.values())
+    # A registration starts a new round. Keep the old decision in the timeline,
+    # but remove its label even if the new model review hasn't finished.
+    history = records(items(f"{issue}/comments"))
+    latest = next((r for r in reversed(list(history))
+                   if r["state"] in {"registered", "submitted", *VERDICTS.values()}), {})
+    wanted = VERDICT_LABELS.get(latest.get("state"))
+    if wanted and not same_materials(repo, latest, head, latest["path"]):
+        wanted = None
+    for name in current - {wanted}:
+        api(f"{issue}/labels/{quote(name, safe='')}", "-X", "DELETE")
+    if wanted and wanted not in current:
+        if not any(label["name"] == wanted for label in items(f"{repo}/labels")):
+            # Two different PRs may need the same repository label for the first time.
+            color = "1a7f37" if latest["state"] == "approved" else "cf222e"
+            subprocess.run(["gh", "label", "create", wanted, "--repo", repo.removeprefix("repos/"),
+                            "--color", color, "--force"], check=True)
+        api(f"{issue}/labels", "-F", f"labels[]={wanted}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("evaluate", "publish"))
+    parser.add_argument("step", choices=("evaluate", "publish", "labels"))
     step = parser.parse_args().step
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    handler = evaluate if step == "evaluate" else publish
-    handler(event, f"repos/{os.environ['GITHUB_REPOSITORY']}", int(os.environ["PR_NUMBER"]),
-            os.environ["REVIEW_HEAD"], Path(os.environ["RUNNER_TEMP"]) / "proposal-comments.json")
+    repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+    number = int(os.environ["PR_NUMBER"])
+    head = os.environ["REVIEW_HEAD"]
+    if step == "labels":
+        sync_labels(event, repo, number, head)
+    else:
+        handler = evaluate if step == "evaluate" else publish
+        handler(event, repo, number, head, Path(os.environ["RUNNER_TEMP"]) / "proposal-comments.json")
