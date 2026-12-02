@@ -17,7 +17,7 @@ import yaml
 
 import proposal_review
 from proposal_review import (HUMAN_REVIEW_GRADES, assignment_comment, close_declined, main, post,
-                             prepare, proposal_markdown, reconcile, record_decision, records, review_report)
+                             prepare, proposal_materials, reconcile, record_decision, records, review_report)
 from rubric_review import assess, review_model
 
 
@@ -141,7 +141,8 @@ class ProposalEventsTest(unittest.TestCase):
         result = None
         try:
             if plan.get("action") == "review":
-                text = proposal_markdown(repo, head, self.task)
+                text, _, paths = proposal_materials(repo, head, self.task)
+                plan["revision"]["image_paths"] = paths
                 if text:
                     result = self.model(text)
         finally:
@@ -575,6 +576,33 @@ gh() {
         close_declined(decline, repo, 1, self.head)
         self.assertEqual(self.states().count("declined"), 1)
         self.assertEqual(self.pr_state, "closed")
+
+    def test_replacing_a_referenced_figure_reopens_an_approved_proposal(self):
+        self.text += "\n![Curve](figures/curve.png)"
+        def image_api(url, *args):
+            if url.endswith("/git/blobs/figure"):
+                return {"content": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()}
+            result = self.api(url, *args)
+            if url.endswith("/git/trees/3?recursive=1"):
+                result["tree"].append({"mode": "100644", "path": "figures/curve.png", "size": 8, "sha": "figure"})
+            return result
+
+        with patch("proposal_review.api", side_effect=image_api):
+            self.event("opened")
+            self.event("created", "scientist", command=f"/approve {self.head}\nChecked.")
+            self.sync()
+            self.assertIn("proposal-approved ✅", self.labels)
+            self.head = "c" * 40
+            self.comparison["files"] = [{"filename": self.task + "/data/unrelated.png"}]
+            self.event("synchronize")
+            self.model.assert_called_once()
+            self.head = "d" * 40
+            self.comparison["files"] = [{"filename": self.task + "/figures/curve.png"}]
+            self.event("synchronize")
+            self.sync()
+            self.assertEqual(self.model.call_count, 2)
+            self.assertNotIn("proposal-approved ✅", self.labels)
+            self.assertEqual(self.states()[-1], "submitted")
 
     def test_implementation_gate_compares_with_approved_revision(self):
         self.model.return_value = {"decision": "Strong Accept", "review": "Good"}

@@ -4,10 +4,10 @@ Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务�
 
 ## 提案如何评审
 
-1. 面向默认分支的新任务 PR 创建后自动进入提案评审。普通 PR 和草稿 PR 都支持，后续推送、重开或切换 Ready 状态时按已有记录判断是否需要重审。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（包括环境要求、参考方法、评分说明）。正文中的链接作为文本保留。
+1. 面向默认分支的新任务 PR 创建后自动进入提案评审。普通 PR 和草稿 PR 都支持，后续推送、重开或切换 Ready 状态时按已有记录判断是否需要重审。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（包括环境要求、参考方法、评分说明）。Markdown 嵌图（含引用式写法）和 HTML `<img src="…">` 中的图片会附在科学评审请求中。普通超链接作为文本保留。
 2. 模型按 [TBS 提案 rubric](rubrics/task-proposal.md) 给出五档科学意见。若提案含有 `## Author Information`，科学评审会移除该章节，并使用 [作者匹配 rubric](rubrics/author-fit.md) 单独给出参考意见。
 3. 工作流在 PR 发布模型意见。`Strong Accept`、`Accept`、`Uncertain` 三档通过 GitHub Reviewers 请求一名独立领域评审人裁决。`Reject`、`Strong Reject` 两档在评论中 @ 提交专家返修，PR 保持打开。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
-4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；已批准的 PR 推送实现时，入口比较获批版本到当前提交的任务 Markdown。材料未变即跳过科学评审作业，混合提交中改了提案 Markdown 则重审。模型部署或审核标准变更后可手动触发重评。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
+4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。正文引用的仓库图片也属于提案材料，新增、替换、删除或改名都会触发重审。已记录图片清单的轮次可复用未受无关附件变更影响的评审。材料未变即跳过科学评审作业，混合提交中改了提案 Markdown 或引用图片则重审。模型部署或审核标准变更后可手动触发重评。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
 
 PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后显示 `proposal-approved ✅`，人工 `/revise` 保持 PR 打开并提醒作者修改；人工 `/decline` 加上 `proposal-declined ❌` 并在撤下请求后关闭 PR。工作流首次使用时创建相应的仓库标签。返修或修改已评审的 Markdown 后清除旧标签，只改构建文件可沿用原裁决。PR 评论保留每轮的提交版本、理由和评审记录。三个裁决命令都会撤下本轮提案请求；返修重新送审时再发起请求。若仅提交 GitHub 原生 review，系统会恢复仍待裁决的提案请求。
 
@@ -36,6 +36,8 @@ tasks/earth-sciences/geography/river-cutoff-catalogue/
 │   └── reference/                  # 仅供评分的标注或实测值（如有）
 └── authoring/                      # 可选，provenance/、evidence/
 ```
+
+例如，在 `tests/verification.md` 写 `![判别示例](../figures/curve.png)` 时，工作流以该 Markdown 所在目录解析路径，通过本轮 PR 提交的 Git tree 与 blob 读取图片。图片可以在先前的提交中已经存在。GitHub 粘贴的附件和可公开访问的 HTTPS 图片直链在评审时获取，URL 不变而远端内容变化不会产生 Git 提交事件。支持 PNG、JPEG、GIF 和 WebP，单图最多 5 MiB，每轮读取前 20 个不同引用；读取失败或格式不支持会在 Actions 日志中提示，继续评审可读取的材料。模型服务需要支持 Chat Completions 的 `image_url` 数据输入。作者信息章节中的配图不参与科学评审。
 
 可以同时提交数据、工具和脚本，供后续构建和验收使用。提案评审核对 Markdown 对输入、方法、输出和判分的描述。数据可读性、脚本执行结果和任务可解性由后续验证判断。
 
@@ -82,7 +84,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 专家提交材料后，提案获批时记录裁决并更新标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
 
-1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
+1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 和引用的仓库图片仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
 2. Docker 任务在一次性 CPU 或 GPU runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU runner 尚未配置时，报告提示缺少资源。TPU 和显式指定其他后端的任务单独标记。
 3. [报告工作流](.github/workflows/validate-task-report.yml) 获取 GitHub 记录的步骤结果，核对 PR 当前提交，更新原 PR 中的验证报告和受检提交的 Check。需要用默认分支的最新规则复检时，维护者在 PR 评论 `/check`（仅静态检查）或 `/validate`（完整验证）。
 4. 目前可由有权限的人将实现提交推到该 PR 分支。接入实现 Agent 时，可用具有分支写权限的 GitHub App 推送，继续走同一入口。GitHub 对工作流使用内置 `GITHUB_TOKEN` 更新 PR 产生的后续运行要求人工放行。[GitHub 触发规则](https://docs.github.com/en/actions/concepts/security/github_token)

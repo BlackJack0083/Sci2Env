@@ -115,8 +115,8 @@ jobs:
         run: python3 .github/scripts/proposal_review.py prepare
 
       # 专家材料可能分布在多个 Markdown 文件中。从固定提交读出文本，
-      # 放入 runner 临时目录，作为 rubric_review.py 的唯一提案输入。
-      - name: Write proposal to file
+      # 将正文和引用的图片分别写入 runner 临时目录。相对图片从同一提交读取。
+      - name: Collect proposal Markdown and embedded images
         if: steps.round.outputs.review == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,7 +140,9 @@ jobs:
         env:
           MODEL: ${{ steps.config.outputs.model }}
           SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
-        run: python3 ci_checks/rubric_review.py --model "$MODEL" "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
+        run: |
+          python3 ci_checks/rubric_review.py --model "$MODEL" --images "$RUNNER_TEMP/proposal-images.json" \
+            "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
 
       # 每个新结果都发一份科学评审。若之前已经发出，只取回保存的档位，
       # 继续未完成的返修通知或人工送审，避免重复调用模型和发布报告。

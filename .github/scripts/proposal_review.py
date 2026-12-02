@@ -6,6 +6,7 @@ from html import escape
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -16,7 +17,8 @@ import yaml
 from pick_reviewer import candidates as role_candidates, least_loaded
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci_checks"))
-from rubric_review import judge_identity, review_model
+from rubric_review import (MAX_IMAGE_BYTES, extract_image_urls, fetch_image_blocks, judge_identity,
+                          relative_image, remote_image, review_model, strip_author_info)
 
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
@@ -112,27 +114,66 @@ def decide(endpoint, event, record, path, author, eligible):
     return result["state"]
 
 
-def proposal_markdown(repo, head, task):
-    """Read regular Markdown blobs from the pinned task tree, including unchanged files."""
-    sha = api(f"{repo}/git/commits/{head}")["tree"]["sha"]
-    for part in task.split("/"):
-        entries = api(f"{repo}/git/trees/{sha}")["tree"]
-        sha = next((e["sha"] for e in entries if e["type"] == "tree" and e["path"] == part), None)
-        if not sha:
-            return ""
-    listing = api(f"{repo}/git/trees/{sha}?recursive=1")
+def proposal_materials(repo, head, task):
+    """Resolve task documents and their embedded images against one immutable commit."""
+    root = api(f"{repo}/git/commits/{head}")["tree"]["sha"]
+    trees = {}
+
+    def entry_at(path):
+        entry = {"type": "tree", "sha": root}
+        for part in path.split("/"):
+            if not entry or entry["type"] != "tree":
+                return None
+            sha = entry["sha"]
+            if sha not in trees:
+                tree = api(f"{repo}/git/trees/{sha}")
+                if tree.get("truncated"):
+                    raise ValueError("GitHub returned an incomplete tree")
+                trees[sha] = {item["path"]: item for item in tree["tree"]}
+            entry = trees[sha].get(part)
+        return entry
+
+    task_tree = entry_at(task)
+    if not task_tree or task_tree["type"] != "tree":
+        return "", [], []
+    listing = api(f"{repo}/git/trees/{task_tree['sha']}?recursive=1")
     if listing["truncated"]:
         raise ValueError("GitHub returned an incomplete proposal tree")
+    files = {task + "/" + e["path"]: e for e in listing["tree"] if e["mode"] in {"100644", "100755"}}
     docs = {}
-    for entry in listing["tree"]:
-        if entry["mode"] in {"100644", "100755"} and entry["path"].lower().endswith(".md"):
+    for name, entry in files.items():
+        if name.lower().endswith(".md"):
             blob = api(f"{repo}/git/blobs/{entry['sha']}")
-            docs[entry["path"]] = base64.b64decode(blob["content"]).decode("utf-8-sig")
+            docs[name[len(task) + 1:]] = base64.b64decode(blob["content"]).decode("utf-8-sig")
     instruction = docs.pop("instruction.md", "").strip()
     if not instruction:
-        return ""
-    sections = [instruction, *(f"## {path}\n\n{docs[path]}" for path in sorted(docs))]
-    return "\n\n".join(sections)
+        return "", [], []
+    sections = []
+    sources = []
+    image_paths = []
+    for name, body in [("instruction.md", instruction), *sorted(docs.items())]:
+        sections.append(body if name == "instruction.md" else f"## {name}\n\n{body}")
+        for url in extract_image_urls(strip_author_info(body)):
+            if remote_image(url):
+                sources.append(url)
+            elif path := relative_image(url):
+                path = posixpath.normpath(posixpath.join(task, posixpath.dirname(name), path))
+                if path == ".." or path.startswith("../"):
+                    continue
+                sources.append(path)
+                image_paths.append(path)
+
+    def read_image(path):
+        entry = files.get(path) if path.startswith(task + "/") else entry_at(path)
+        if not entry or entry["mode"] not in {"100644", "100755"}:
+            raise ValueError("no regular file at this PR revision")
+        if entry["size"] > MAX_IMAGE_BYTES:
+            raise ValueError("image exceeds 5 MiB")
+        blob = api(f"{repo}/git/blobs/{entry['sha']}")
+        return base64.b64decode(blob["content"])
+
+    blocks = fetch_image_blocks(list(dict.fromkeys(sources)), read_image)
+    return "\n\n".join(sections), blocks, sorted(set(image_paths))
 
 
 def same_materials(repo, record, head, task):
@@ -150,10 +191,14 @@ def same_materials(repo, record, head, task):
     # GitHub returns at most 300 paths. A partial diff cannot establish equivalence.
     if comparison["status"] != "ahead" or len(files) >= 300:
         return False
+    image_paths = set(record.get("image_paths", ()))
     prefix = task + "/"
     for change in files:
         for name in (change["filename"], change.get("previous_filename", "")):
-            if name.startswith(prefix) and name.lower().endswith(".md"):
+            if name in image_paths or (name.startswith(prefix) and name.lower().endswith(".md")):
+                return False
+            # Pre-image rounds did not record their dependencies. Recheck on an image change.
+            if "image_paths" not in record and name.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
                 return False
     return True
 
@@ -198,6 +243,8 @@ def prepare(event, repo, number, head):
     fresh = registered.get("judge") != revision["judge"] or not same_materials(repo, registered, head, task)
     if fresh:
         cycle = []
+    elif "image_paths" in registered:
+        revision["image_paths"] = registered["image_paths"]
     seen = {r["state"] for r in cycle}
     latest = latest_review(cycle)
     grade = next((r.get("grade") for r in reversed(cycle) if r["state"] == "feedback"), None)
@@ -448,11 +495,14 @@ def main():
     elif step == "materials":
         plan = json.loads(state.read_text())
         task = plan["revision"]["path"]
-        text = proposal_markdown(repo, head, task)
+        text, images, image_paths = proposal_materials(repo, head, task)
         if not text:
             plan["action"] = "missing-instruction"
             state.write_text(json.dumps(plan))
             raise SystemExit(f"Missing or empty {task}/instruction.md")
+        plan["revision"]["image_paths"] = image_paths
+        state.write_text(json.dumps(plan))
+        (work / "proposal-images.json").write_text(json.dumps(images))
         (work / "proposal.md").write_text(text)
     elif step == "format-feedback":
         result = None
