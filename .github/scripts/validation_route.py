@@ -47,18 +47,23 @@ def route(repo, pr, before, head, branch):
         return {}
     if not (match := TASK_FILE.fullmatch(task + "/task.toml")) or match[1] != task:
         raise ValueError(f"Invalid task directory: {task}")
+    return {"task": task, "backend": package_backend(repo, task, head)}
+
+
+def package_backend(repo, task, head):
+    """Read the solver and verifier requirements for a pinned task revision."""
     entries = api(f"{repo}/contents/{task}?ref={head}")
     config = next((e for e in entries if e["name"] == "task.toml" and e["type"] == "file"), None)
     if not config:
         # Route incomplete write-backs to the required-files check for a precise error.
-        return {"task": task, "backend": "docker"}
+        return "docker"
     blob = api(f"{repo}/git/blobs/{config['sha']}")
     cfg = tomllib.loads(base64.b64decode(blob["content"]).decode())
     for env in (cfg.get("environment", {}), cfg.get("verifier", {}).get("environment", {})):
         backend = env.get("backend") or env.get("validate_env") or "docker"
         if backend != "docker" or env.get("gpus") or env.get("tpus"):
-            return {"task": task, "backend": "manual"}
-    return {"task": task, "backend": "docker"}
+            return "manual"
+    return "docker"
 
 
 if __name__ == "__main__":

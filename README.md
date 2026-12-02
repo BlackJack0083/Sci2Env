@@ -68,8 +68,14 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | [static-checks.yml](.github/workflows/static-checks.yml) | 实现写回后，检查必需文件及八项静态规则 |
 | [validate-task-auto.yml](.github/workflows/validate-task-auto.yml)、[validate-task-report.yml](.github/workflows/validate-task-report.yml) | 静态检查通过后执行 CPU Docker 验证。报告工作流在 PR 上更新结果 |
 | [review.yml](.github/workflows/review.yml)、[run-trials.yml](.github/workflows/run-trials.yml) | 维护者分别用 `/review` 请求 rubric 审查、用 `/run` 请求普通试跑 |
-| `run-oracle.yml`、`static-checks-sweep.yml`、`run-cheat-trials.yml` | 上游另设独立 Oracle 调试、存量任务巡检和对抗试跑，Sci2Env 暂未接入这三个入口 |
+| [run-oracle.yml](.github/workflows/run-oracle.yml) | 维护者可在 PR 单独评论 `/oracle` 或 `/oracle trials=3`。重放已批准的 CPU 任务的参考解，按受检提交单独发布报告 |
+| [static-checks-sweep.yml](.github/workflows/static-checks-sweep.yml) | main 的任务或检查规则变更时巡检已合并任务。规则表来自 static-checks.yml。也可从 Actions 手动运行，显式选择 `open_issue=true` 时同步跟踪 issue |
+| `run-cheat-trials.yml` | 上游的对抗试跑入口，Sci2Env 尚未接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
+
+工作流里可以直接找到 `bash "$SCRIPT_PATH" "$task_dir"`、`harbor check`、`harbor run` 和发布结果的步骤。提案来自同一 PR 的多份 Markdown，同 PR 返修、裁决版本核对和原生 review request 分派沿用本项目的实现。当前模型作业在 CPU Docker 上运行，模型和网关取自可信分支的配置。托管后端、Hub 上传和 hint 注入均未接入。
+
+运行纯标准库脚本直接使用 `python3`。提案评审、评审人分派及部分静态检查需要 PyYAML，工作流用 `uv sync --locked` 安装一次，再用环境中的 `python3` 执行。Harbor 通过 `uv tool install` 安装，题面查重单独安装 scikit-learn。
 
 ### 任务包写回与运行验证
 

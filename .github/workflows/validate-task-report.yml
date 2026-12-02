@@ -65,6 +65,11 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         if: steps.resolve.outputs.number != ''
+      - name: Install project dependencies
+        if: steps.resolve.outputs.number != ''
+        run: |
+          uv sync --locked --python 3.12 --project base
+          echo "$GITHUB_WORKSPACE/base/.venv/bin" >> "$GITHUB_PATH"
       - name: Render validation comment
         id: render
         if: steps.resolve.outputs.number != ''
@@ -73,7 +78,7 @@ jobs:
           MODE: ${{ steps.resolve.outputs.mode }}
         run: |
           # 仅接收四个固定步骤的状态。PR 编号、任务路径、提交版本均从 GitHub 和评审记录核对。
-          task=$(cd base && uv run --locked --directory .github/scripts python -c '
+          task=$(cd base/.github/scripts && python3 -c '
           import os
           from proposal_review import current_verdict
           v = current_verdict("repos/" + os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ["HEAD_SHA"])
@@ -91,7 +96,7 @@ jobs:
             jq 'def flag($n): [.steps[]? | select(.name == $n) | .conclusion][0] |
               if . == "success" then "true" elif . == "failure" then "false" else "" end;
               .jobs[] | select(.name == "Package execution / Task validation") |
-              {similarity: flag("Similarity"), docker_build: flag("Docker build"), oracle: flag("Oracle"), nop: flag("Nop")}' \
+              {similarity: flag("Similarity check"), docker_build: flag("Build Docker environment"), oracle: flag("Oracle"), nop: flag("Nop")}' \
               jobs.json > "results/$task.json"
           fi
           python3 base/.github/scripts/render_validation_comment.py --results-dir results --tasks "$tasks" --manual "$manual" \

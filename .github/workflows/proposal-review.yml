@@ -95,6 +95,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      - name: Install project dependencies
+        run: |
+          uv sync --locked --python 3.12 --project .
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       # 仅在文本评审步骤提供所选网关的密钥。人工裁决使用既有评审记录。
       - name: Select proposal gateway credential
         id: gateway
@@ -103,7 +107,7 @@ jobs:
         env:
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
         run: |
-          uv run --locked python -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
+          python3 -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
       # evaluate 先读机器人以往的版本记录。对新的材料版本，用模型比较题面、
       # 参考方法和评分说明。重复事件复用已有反馈。收到人工裁决时，只核验
       # 评审人、送审版本和理由。两条路径都把待发评论写到 runner 的临时文件。
@@ -118,7 +122,7 @@ jobs:
           SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
           SCI2ENV_REVIEW_API_KEY: ${{ needs.check-trigger.outputs.route == 'review' && secrets[steps.gateway.outputs.secret] || '' }}
-        run: uv run --locked python .github/scripts/proposal_review.py evaluate
+        run: python3 .github/scripts/proposal_review.py evaluate
       # 模型调用失败时，evaluate 会留下故障说明再报错，所以失败也要进入发布步骤。
       # publish 会重查 PR：如果专家在模型审核期间推送了新提交，就丢弃旧结果。
       # 仍是同一版时才发布评论，保留历史记录供后续核对送审版本和评审人。
@@ -127,7 +131,7 @@ jobs:
           !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --locked python .github/scripts/proposal_review.py publish
+        run: python3 .github/scripts/proposal_review.py publish
       # 从机器人已发布的本轮人工裁决恢复标签。即使上次写标签失败，重跑也无需再次审批。
       # 进入实现阶段后继续核对 Markdown 版本，单独推送构建文件可沿用批准标签。
       - name: Sync proposal verdict labels and review request
@@ -136,4 +140,4 @@ jobs:
           steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --locked python .github/scripts/proposal_review.py labels
+        run: python3 .github/scripts/proposal_review.py labels

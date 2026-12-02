@@ -18,10 +18,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      - name: Install project dependencies
+        run: |
+          uv sync --locked --python 3.12 --project .
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Test proposal decisions
         run: |
-          uv run --locked python -m unittest discover -s tests
-          uv run --locked python -m unittest discover -s .github/scripts/tests
+          python3 -m unittest discover -s tests
+          python3 -m unittest discover -s .github/scripts/tests
       # 专家可以在提案里附上部分实现。此处只定位任务、校验原稿。
       - name: Detect and validate the changed task directory
         id: package
@@ -69,6 +73,10 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      - name: Install project dependencies
+        run: |
+          uv sync --locked --python 3.12 --project .
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Select implementation write-back
         id: route
         env:
@@ -78,7 +86,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           PACKAGE: ${{ needs.check.outputs.task }}
         run: |
-          selected=$(uv run --locked --python 3.12 python .github/scripts/validation_route.py \
+          selected=$(python3 .github/scripts/validation_route.py \
             --repo "$GITHUB_REPOSITORY" --pr "$PR" --before "$BEFORE" --head "$HEAD_SHA" --branch "$GITHUB_BASE_REF")
           echo "backend=$(jq -r '.backend // empty' <<< "$selected")" >> "$GITHUB_OUTPUT"
           if jq -e --arg package "$PACKAGE" '.task == $package' <<< "$selected" >/dev/null; then

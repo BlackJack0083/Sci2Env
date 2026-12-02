@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import agent_review
+import render_agent_result
 import pick_reviewer
 import pr_review
 from slot_marker import find_markers
@@ -167,14 +168,14 @@ class ReuseTest(unittest.TestCase):
             dest = Path("jobs/run/trial")
             dest.mkdir(parents=True)
             (dest / "result.json").write_text('{"verifier_result":{"rewards":{"reward":0.4}}}')
-            self.assertEqual(agent_review.results("run", 1), "Trial rewards: 0.4")
+            self.assertEqual(render_agent_result.results("run", 1), "Trial rewards: 0.4")
             with self.assertRaises(ValueError):
-                agent_review.results("run", 2)
+                render_agent_result.results("run", 2)
             Path("rubric.toml").write_text('[[criteria]]\nname="metric"')
             Path("jobs/review").mkdir()
             p = Path("jobs/review/check_report.json")
             p.write_text('{"results":[{"checks":{"metric":{"outcome":"fail","explanation":"wrong unit"}}}]}')
-            self.assertIn("wrong unit", agent_review.results("review", 1))
+            self.assertIn("wrong unit", render_agent_result.results("review", 1))
             p.write_text('{"results":[{"checks":{}}]}')
             with self.assertRaises(ValueError):
-                agent_review.results("review", 1)
+                render_agent_result.results("review", 1)

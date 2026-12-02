@@ -22,10 +22,14 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       attempts: ${{ steps.plan.outputs.attempts }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      - name: Install project dependencies
+        run: |
+          uv sync --locked --python 3.12 --project .
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Resolve the approved package and configured models
         id: plan
         env:
@@ -34,7 +38,52 @@ jobs:
           ACTOR: ${{ github.event.comment.user.login }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: uv run --locked python .github/scripts/agent_review.py plan
+        run: python3 .github/scripts/agent_review.py
+
+  acknowledge:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.task != '' && github.event_name == 'issue_comment'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Add reaction
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          gh api "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
+            -f content='eyes' || true
+
+  post-placeholder:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.task != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Write placeholder comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.check-trigger.outputs.head }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq '.headRefOid')" == "$HEAD_SHA" ]] || exit 0
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          SHA_LINK="https://github.com/${REPO}/commit/${HEAD_SHA}"
+          printf '### Rubric Review ⏳\nRunning...\n\n<sub><a href="%s">Ran</a> on <a href="%s"><code>%s</code></a>. Requested by a maintainer.</sub>\n' \
+            "$RUN_URL" "$SHA_LINK" "$SHORT_SHA" > placeholder.md
+
+      - name: Post placeholder sticky comment
+        if: hashFiles('placeholder.md') != ''
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: scientific-agent-review
+          number: ${{ github.event.issue.number }}
+          path: placeholder.md
 
   judge:
     needs: check-trigger
@@ -53,14 +102,16 @@ jobs:
       AGENT_CONFIG: ${{ toJSON(matrix.config) }}
       ATTEMPTS: ${{ needs.check-trigger.outputs.attempts }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: base
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.check-trigger.outputs.head }}
           path: pr
+          allow-unsafe-pr-checkout: true
+          sparse-checkout-cone-mode: false
           sparse-checkout: ${{ needs.check-trigger.outputs.task }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
@@ -99,10 +150,29 @@ jobs:
           mercor_base_url: ${{ secrets.MERCOR_BASE_URL }}
           moonshot_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'moonshot' && secrets.MOONSHOT_API_KEY || '' }}
           moonshot_base_url: ${{ secrets.MOONSHOT_BASE_URL }}
-      - name: Run Harbor rubric review
+      - name: Check the task checkout
+        run: |
+          [[ -d "pr/$TASK" && -z "$(find pr -type l -print -quit)" ]] || { echo "::error::Invalid task checkout"; exit 1; }
+      - name: Run implementation rubric review
         env:
           GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
-        run: uv run --project base --locked python base/.github/scripts/agent_review.py execute
+          AGENT: ${{ matrix.config.agent }}
+          MODEL: ${{ matrix.config.model }}
+        run: |
+          # Decode each gateway argument separately to preserve embedded newlines.
+          EXTRA_FLAGS=()
+          while IFS= read -r _b64; do
+            EXTRA_FLAGS+=("$(printf '%s' "$_b64" | base64 -d)")
+          done < <(printf '%s' "$GATEWAY_FLAGS_B64" | base64 -d | jq -r '.[] | @base64')
+          # Preserve a value with whitespace or a newline as one Harbor argument.
+          while IFS= read -r item; do
+            EXTRA_FLAGS+=("$(printf '%s' "$item" | base64 -d)")
+          done < <(jq -r '[((.kwargs // {}) | to_entries[] | "--ak", "\(.key)=\(.value)"),
+                            ((.env // {}) | to_entries[] | "--ae", "\(.key)=\(.value)")][] | @base64' <<< "$AGENT_CONFIG")
+          sed -e "s|{{TASK_PATH}}|$TASK|g" -e "s|{{TASK_SLUG}}|${TASK##*/}|g" base/rubrics/task-implementation.toml > rubric.toml
+          harbor check "pr/$TASK" -a "$AGENT" -m "$MODEL" -e docker -r rubric.toml -o jobs --job-name review "${EXTRA_FLAGS[@]}"
+      - name: Save results for the PR
+        run: python3 base/.github/scripts/render_agent_result.py
       - uses: actions/upload-artifact@v4
         with:
           name: model-result-${{ strategy.job-index }}
@@ -110,7 +180,7 @@ jobs:
           if-no-files-found: error
 
   report:
-    needs: [check-trigger, judge]
+    needs: [check-trigger, post-placeholder, judge]
     if: "!cancelled() && needs.check-trigger.outputs.task != ''"
     permissions:
       pull-requests: write

@@ -36,32 +36,71 @@ jobs:
           path: pr
           sparse-checkout: ${{ inputs.task }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
       - name: Resource-specific runner required
         if: inputs.backend == 'manual'
         run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Set up Python
+        if: inputs.backend == 'docker'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        if: inputs.backend == 'docker'
+        uses: astral-sh/setup-uv@v6
+
       - name: Install Harbor
         if: inputs.backend == 'docker'
         run: uv tool install --python 3.12 'harbor==0.27.0'
-      - name: Similarity
+
+      - name: Install Python dependencies
         if: inputs.backend == 'docker'
-        run: uv run --no-project --python 3.12 --with scikit-learn==1.6.1 python base/ci_checks/check-similarity.py "pr/$TASK" base/tasks
-      - name: Docker build
+        run: uv pip install --system scikit-learn==1.6.1
+
+      - name: Similarity check
         if: inputs.backend == 'docker'
-        id: build
+        id: similarity
+        env:
+          TASK_PATH: ${{ inputs.task }}
         run: |
-          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-solver --context "pr/$TASK/environment"
-          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-verifier --context "pr/$TASK/tests"
+          echo "## Similarity Check" >> $GITHUB_STEP_SUMMARY
+          if OUTPUT=$(python3 base/ci_checks/check-similarity.py "pr/$TASK_PATH" base/tasks 2>&1); then
+            echo "✅ $OUTPUT" >> $GITHUB_STEP_SUMMARY
+            echo "success=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ $OUTPUT" >> $GITHUB_STEP_SUMMARY
+            echo "success=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+      - name: Build Docker environment
+        if: inputs.backend == 'docker'
+        id: docker-build
+        env:
+          TASK_PATH: ${{ inputs.task }}
+        run: |
+          echo "## Docker Build" >> $GITHUB_STEP_SUMMARY
+          SAFE_TAG=$(echo "$TASK_PATH" | tr '/' '-')
+          if python3 base/.github/scripts/retry_docker_build.py \
+              --tag "task-env-${SAFE_TAG}" --context "pr/$TASK_PATH/environment" &&
+             python3 base/.github/scripts/retry_docker_build.py \
+              --tag "task-verifier-${SAFE_TAG}" --context "pr/$TASK_PATH/tests"; then
+            echo "✅ Docker build successful" >> $GITHUB_STEP_SUMMARY
+            echo "success=true" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Docker build failed" >> $GITHUB_STEP_SUMMARY
+            echo "success=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
       - name: Oracle
         if: inputs.backend == 'docker'
         run: |
           harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
           jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json
       - name: Nop
-        if: "!cancelled() && steps.build.outcome == 'success'"
+        if: "!cancelled() && steps.docker-build.outcome == 'success'"
         run: |
           harbor run -p "pr/$TASK" --agent nop --env docker --force-build -o trials --job-name nop
           jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 0)' trials/nop/*/result.json
