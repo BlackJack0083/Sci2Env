@@ -46,8 +46,10 @@ jobs:
           mode=$(jq -r '
             if any(.jobs[] | .steps[]?; .name == "Resource-specific runner required" and .conclusion == "success")
             then "manual"
-            elif any(.jobs[]; .name == "Task validation" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
-            then "docker" else empty end' jobs.json)
+            elif any(.jobs[]; .name == "Package execution / Task validation" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
+            then "docker"
+            elif any(.jobs[]; .name == "Package rules / Static checks" and (.conclusion == "failure" or .conclusion == "timed_out"))
+            then "static-failure" else empty end' jobs.json)
           [[ -n "$mode" ]] || exit 0
           pr=$(gh api -X GET "$repo/pulls" -f state=open -f base="$DEFAULT_BRANCH" -f head="$FORK:$BRANCH" |
             jq -r --arg sha "$HEAD_SHA" --argjson fork "$FORK_ID" \
@@ -80,20 +82,22 @@ jobs:
           tasks='[]'
           manual='[]'
           mkdir -p "results/$(dirname "$task")"
-          if [[ "$MODE" == "docker" ]]; then
+          if [[ "$MODE" == "manual" ]]; then
+            manual=$(jq -nc --arg t "$task" '[{path:$t,reason:"requires a dedicated backend or accelerator"}]')
+          else
             tasks=$(jq -nc --arg t "$task" '[$t]')
+          fi
+          if [[ "$MODE" == "docker" ]]; then
             jq 'def flag($n): [.steps[]? | select(.name == $n) | .conclusion][0] |
               if . == "success" then "true" elif . == "failure" then "false" else "" end;
-              .jobs[] | select(.name == "Task validation") |
+              .jobs[] | select(.name == "Package execution / Task validation") |
               {similarity: flag("Similarity"), docker_build: flag("Docker build"), oracle: flag("Oracle"), nop: flag("Nop")}' \
               jobs.json > "results/$task.json"
-          else
-            manual=$(jq -nc --arg t "$task" '[{path:$t,reason:"requires a dedicated backend or accelerator"}]')
           fi
           python3 base/.github/scripts/render_validation_comment.py --results-dir results --tasks "$tasks" --manual "$manual" \
             --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --head-sha "$HEAD_SHA" --footer "Task package validation." \
             --out comment.md --conclusions-out conclusions.json
-          if jq -e 'any(.jobs[] | .steps[]?; (.name == "Check required task package files" or .name == "Run task package static checks") and .conclusion == "failure")' jobs.json >/dev/null; then
+          if [[ "$MODE" == "static-failure" ]]; then
             echo '任务包完整性或静态检查失败。具体文件和检查项见本次 Actions 日志。' >> comment.md
           fi
           current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
@@ -106,7 +110,7 @@ jobs:
           number: ${{ steps.resolve.outputs.number }}
           path: comment.md
       - name: Post execution check on the tested commit
-        if: steps.render.outputs.current == 'true' && steps.resolve.outputs.mode == 'docker'
+        if: steps.render.outputs.current == 'true' && steps.resolve.outputs.mode != 'manual'
         run: bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json
 
   reviewers:

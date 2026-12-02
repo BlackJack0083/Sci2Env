@@ -1,0 +1,121 @@
+name: Run Agent Trials
+
+# 维护者在 PR 评论 /run 后，为已通过执行验证的提交运行启用的模型，并回写每次 reward。
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+concurrency:
+  group: model-run-${{ github.event.issue.number }}-${{ github.event.comment.body == '/run' && 'requested' || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  check-trigger:
+    if: github.event.issue.pull_request && github.event.comment.body == '/run'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      task: ${{ steps.plan.outputs.task }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      attempts: ${{ steps.plan.outputs.attempts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve the approved package and configured models
+        id: plan
+        env:
+          MODE: run
+          PR: ${{ github.event.issue.number }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: uv run --locked python .github/scripts/agent_review.py plan
+
+  trials:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.task != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.check-trigger.outputs.matrix) }}
+    env:
+      MODE: run
+      TASK: ${{ needs.check-trigger.outputs.task }}
+      AGENT_CONFIG: ${{ toJSON(matrix.config) }}
+      ATTEMPTS: ${{ needs.check-trigger.outputs.attempts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-trigger.outputs.head }}
+          path: pr
+          sparse-checkout: ${{ needs.check-trigger.outputs.task }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install Harbor
+        run: uv tool install --python 3.12 'harbor==0.27.0'
+
+      # Direct 模型使用 TBS 的 key proxy：真实密钥只在 runner 的代理进程，
+      # Agent 收到本次运行的临时令牌。只给代理当前 harness 所需的那把密钥。
+      - name: Start model key proxy
+        id: proxy
+        if: matrix.config.llm_provider == 'direct' || matrix.config.proxy_upstream != ''
+        env:
+          KEY_PROXY_OPENAI_API_KEY: ${{ matrix.config.proxy_secret && secrets[matrix.config.proxy_secret] || matrix.config.llm_provider == 'direct' && matrix.config.agent != 'claude-code' && secrets.OPENAI_API_KEY || '' }}
+          KEY_PROXY_OPENAI_UPSTREAM: ${{ matrix.config.proxy_upstream || 'https://api.openai.com' }}
+          KEY_PROXY_ANTHROPIC_API_KEY: ${{ matrix.config.agent == 'claude-code' && secrets.ANTHROPIC_API_KEY || '' }}
+        run: |
+          bash base/.github/scripts/start_key_proxy.sh
+      - name: Resolve model gateway
+        id: gateway
+        uses: ./base/.github/actions/gateway-env
+        with:
+          provider: ${{ matrix.config.proxy_upstream && 'direct' || matrix.config.llm_provider }}
+          agent: ${{ matrix.config.agent }}
+          model: ${{ matrix.config.model }}
+          config_file: base/.github/llm-config.yml
+          key_proxy_url: ${{ steps.proxy.outputs.url }}
+          key_proxy_token: ${{ steps.proxy.outputs.token }}
+          ppapi_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'ppapi' && secrets.PPAPI_API_KEY || '' }}
+          ppapi_base_url: ${{ secrets.PPAPI_BASE_URL }}
+          portkey_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'portkey' && secrets[matrix.config.portkey_key || 'PORTKEY_API_KEY'] || '' }}
+          portkey_base_url: ${{ secrets.PORTKEY_BASE_URL }}
+          portkey_provider: ${{ secrets.PORTKEY_PROVIDER }}
+          mercor_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'mercor' && secrets.MERCOR_API_KEY || '' }}
+          mercor_base_url: ${{ secrets.MERCOR_BASE_URL }}
+          moonshot_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'moonshot' && secrets.MOONSHOT_API_KEY || '' }}
+          moonshot_base_url: ${{ secrets.MOONSHOT_BASE_URL }}
+      - name: Run Harbor model trials
+        env:
+          GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
+        run: uv run --project base --locked python base/.github/scripts/agent_review.py execute
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-result-${{ strategy.job-index }}
+          path: result.txt
+          if-no-files-found: error
+
+  report:
+    needs: [check-trigger, trials]
+    if: "!cancelled() && needs.check-trigger.outputs.task != ''"
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/model-feedback-report.yml
+    with:
+      mode: run
+      head: ${{ needs.check-trigger.outputs.head }}
+      matrix: ${{ needs.check-trigger.outputs.matrix }}

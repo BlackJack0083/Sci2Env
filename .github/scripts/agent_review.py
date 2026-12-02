@@ -74,8 +74,6 @@ def execute(task, mode, config, attempts):
     # Keep submission-specific Compose overrides off credentialed Docker hosts.
     if mode == "run" and any((path / dirname / "docker-compose.yaml").exists() for dirname in ("environment", "tests")):
         raise ValueError("Custom Compose tasks need a dedicated model-trial runner")
-    rubric = (ROOT / "rubrics/task-implementation.toml").read_text()
-    Path("rubric.toml").write_text(rubric.replace("{{TASK_PATH}}", task).replace("{{TASK_SLUG}}", path.name))
     common = ["-a", config["agent"], "-m", config["model"], "-e", "docker",
               "--job-name", mode, "-o", "jobs"]
     flags = json.loads(base64.b64decode(os.environ["GATEWAY_FLAGS_B64"]))
@@ -84,6 +82,8 @@ def execute(task, mode, config, attempts):
     for k, v in (config.get("env") or {}).items():
         flags.extend(["--ae", f"{k}={v}"])
     if mode == "review":
+        rubric = (ROOT / "rubrics/task-implementation.toml").read_text()
+        Path("rubric.toml").write_text(rubric.replace("{{TASK_PATH}}", task).replace("{{TASK_SLUG}}", path.name))
         cmd = ["harbor", "check", str(path), "-r", "rubric.toml"]
     else:
         cmd = ["harbor", "run", "-p", str(path), "-k", str(attempts)]

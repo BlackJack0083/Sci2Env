@@ -65,7 +65,10 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
 | `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；Hub 上传待接入 |
 | [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |
-| `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 已接入 CPU Docker 验证、PR 报告和显式普通试跑 |
+| [static-checks.yml](.github/workflows/static-checks.yml) | 实现写回后，检查必需文件及八项静态规则 |
+| [validate-task-auto.yml](.github/workflows/validate-task-auto.yml)、[validate-task-report.yml](.github/workflows/validate-task-report.yml) | 静态检查通过后执行 CPU Docker 验证。报告工作流在 PR 上更新结果 |
+| [review.yml](.github/workflows/review.yml)、[run-trials.yml](.github/workflows/run-trials.yml) | 维护者分别用 `/review` 请求 rubric 审查、用 `/run` 请求普通试跑 |
+| `run-oracle.yml`、`static-checks-sweep.yml`、`run-cheat-trials.yml` | 上游另设独立 Oracle 调试、存量任务巡检和对抗试跑，Sci2Env 暂未接入这三个入口 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 
 ### 任务包写回与运行验证
@@ -91,12 +94,12 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 
 ### Agent 怎么参与验收
 
-在同一条 PR 中，具有仓库写权限的维护者可单独评论以下命令。[review.yml](.github/workflows/review.yml) 从默认分支读取配置，固定受评提交；模型结果作为参考意见，人工审批独立进行。
+在同一条 PR 中，具有仓库写权限的维护者可单独评论以下命令。工作流从默认分支读取配置，固定受评提交。模型结果作为参考意见，人工审批独立进行。
 
 | 命令 | 输入与行为 | 在哪里配置 |
 | --- | --- | --- |
-| `/review` | 提案已批准且含任务包配置。Harbor 在独立评审环境中读取任务包，按 rubric 输出逐项 pass、fail 或 not_applicable，并附理由。 | `review.agent`、`review.model`、`review.llm_provider`、可选 `review.kwargs` |
-| `/run` | 当前提交已通过 CPU Docker 验证。对每个启用的模型运行配置的次数，回写各次实际 reward。含自定义 Compose 的试跑等待专用 runner。 | `harbor_run.agents[].run`、`harbor_run.trials`；普通试跑使用 TBS 的临时 key proxy，支持 direct 及使用 terminus-2 的 OpenAI 兼容网关 |
+| [`/review`](.github/workflows/review.yml) | 提案已批准且含任务包配置。Harbor 在独立评审环境中读取任务包，按 rubric 输出逐项 pass、fail 或 not_applicable，并附理由。 | `review.agent`、`review.model`、`review.llm_provider`、可选 `review.kwargs` |
+| [`/run`](.github/workflows/run-trials.yml) | 当前提交已通过 CPU Docker 验证。对每个启用的模型运行配置的次数，回写各次实际 reward。含自定义 Compose 的试跑等待专用 runner。 | `harbor_run.agents[].run`、`harbor_run.trials`；普通试跑使用 TBS 的临时 key proxy，支持 direct 及使用 terminus-2 的 OpenAI 兼容网关 |
 
 配置文件为 [.github/llm-config.yml](.github/llm-config.yml)。将模型名改为账号已开通的部署，并在 GitHub Actions Secrets 中设置对应凭证。例如 direct 的 codex 用 `OPENAI_API_KEY`，claude-code 用 `ANTHROPIC_API_KEY`。实验室、Moonshot 等 Chat Completions 网关可以配置 `agent: terminus-2`、`model: openai/<部署名>` 和对应的 `llm_provider`，代理从该网关的 `base_url` 和 `api_key_secret` 取配置。现有模型条目是配置示例，一次 `/run` 会启动所有标记为 `run: true` 的组合。普通试跑不注入 hint。带提示试跑是否开设、提示如何提供，仍待讨论。
 

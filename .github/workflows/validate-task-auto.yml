@@ -1,0 +1,67 @@
+name: Validate Task (auto)
+
+# 静态检查通过后验证受检提交。CPU 任务自动构建并试跑，专用资源任务转人工配置。
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: Approved task directory at the PR head
+        required: true
+        type: string
+      backend:
+        description: Execution route selected for this task (docker or manual)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: Task validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TASK: ${{ inputs.task }}
+    steps:
+      # 任务内容固定到 PR head。检查程序与参考题库来自 base。运行任务的步骤不接收网关密钥。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          sparse-checkout: ${{ inputs.task }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Resource-specific runner required
+        if: inputs.backend == 'manual'
+        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Harbor
+        if: inputs.backend == 'docker'
+        run: uv tool install --python 3.12 'harbor==0.27.0'
+      - name: Similarity
+        if: inputs.backend == 'docker'
+        run: uv run --no-project --python 3.12 --with scikit-learn==1.6.1 python base/ci_checks/check-similarity.py "pr/$TASK" base/tasks
+      - name: Docker build
+        if: inputs.backend == 'docker'
+        id: build
+        run: |
+          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-solver --context "pr/$TASK/environment"
+          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-verifier --context "pr/$TASK/tests"
+      - name: Oracle
+        if: inputs.backend == 'docker'
+        run: |
+          harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
+          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json
+      - name: Nop
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          harbor run -p "pr/$TASK" --agent nop --env docker --force-build -o trials --job-name nop
+          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 0)' trials/nop/*/result.json

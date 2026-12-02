@@ -1,0 +1,63 @@
+name: Publish model feedback
+
+# 两种模型作业分别保留自己的 PR 评论。只在受检提交仍为 PR head 时更新结果。
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      head:
+        required: true
+        type: string
+      matrix:
+        required: true
+        type: string
+
+permissions:
+  pull-requests: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true  # 模型作业失败或超时也要在 PR 上说明缺少结果。
+        with:
+          pattern: model-result-*
+          path: reports
+      - name: Format results for this PR revision
+        id: render
+        env:
+          MATRIX: ${{ inputs.matrix }}
+          HEAD_SHA: ${{ inputs.head }}
+          MODE: ${{ inputs.mode }}
+          PR: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
+          [[ "$head" == "$HEAD_SHA" ]] || exit 0
+          python3 - <<'PY' > report.md
+          import json, os
+          from pathlib import Path
+
+          e = os.environ
+          title = "任务实现逐项评审" if e["MODE"] == "review" else "普通模型试跑"
+          print(f"### {title}\n\n受检提交 `{e['HEAD_SHA']}`")
+          for i, cfg in enumerate(json.loads(e["MATRIX"])):
+              print(f"\n**{cfg['agent']} · {cfg['model']}**\n")
+              path = Path(f"reports/model-result-{i}/result.txt")
+              body = path.read_text() if path.is_file() else "未取得有效结果，请检查运行日志和模型配置。"
+              for line in body.splitlines():
+                  print("    " + line)
+          print(f"\n[Actions 日志]({e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']})")
+          PY
+          echo "current=true" >> "$GITHUB_OUTPUT"
+      - uses: marocchino/sticky-pull-request-comment@v2
+        if: steps.render.outputs.current == 'true'
+        with:
+          header: scientific-agent-${{ inputs.mode }}
+          number: ${{ github.event.issue.number }}
+          path: report.md

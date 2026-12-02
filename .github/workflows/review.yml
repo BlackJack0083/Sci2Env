@@ -1,25 +1,22 @@
-name: Task implementation review and trials
+name: Task Implementation Rubric Review
 
-# /review 读取这一版任务的全部文件，按实现 rubric 给出逐项意见。
-# /run 使用同一版任务跑配置中 run=true 的模型。两者都由维护者显式触发；
-# 只有普通试跑需要先通过执行验证。模型判断和分数均供人工评审参考。
+# 维护者在 PR 评论 /review 后，按实现 rubric 审查获批任务包，逐项回写理由。
 on:
   issue_comment:
     types: [created]
 
 permissions: {}
 concurrency:
-  group: model-feedback-${{ github.event.issue.number }}-${{ github.event.comment.body == '/review' && 'review' || github.event.comment.body == '/run' && 'run' || github.run_id }}
+  group: model-review-${{ github.event.issue.number }}-${{ github.event.comment.body == '/review' && 'requested' || github.run_id }}
   cancel-in-progress: true
 jobs:
   check-trigger:
-    if: github.event.issue.pull_request && (github.event.comment.body == '/review' || github.event.comment.body == '/run')
+    if: github.event.issue.pull_request && github.event.comment.body == '/review'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      mode: ${{ steps.plan.outputs.mode }}
       head: ${{ steps.plan.outputs.head }}
       task: ${{ steps.plan.outputs.task }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -32,14 +29,12 @@ jobs:
       - name: Resolve the approved package and configured models
         id: plan
         env:
-          MODE: ${{ github.event.comment.body == '/review' && 'review' || 'run' }}
+          MODE: review
           PR: ${{ github.event.issue.number }}
           ACTOR: ${{ github.event.comment.user.login }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-          uv run --locked python .github/scripts/agent_review.py plan
+        run: uv run --locked python .github/scripts/agent_review.py plan
 
   judge:
     needs: check-trigger
@@ -53,7 +48,7 @@ jobs:
       matrix:
         config: ${{ fromJSON(needs.check-trigger.outputs.matrix) }}
     env:
-      MODE: ${{ needs.check-trigger.outputs.mode }}
+      MODE: review
       TASK: ${{ needs.check-trigger.outputs.task }}
       AGENT_CONFIG: ${{ toJSON(matrix.config) }}
       ATTEMPTS: ${{ needs.check-trigger.outputs.attempts }}
@@ -84,15 +79,7 @@ jobs:
           KEY_PROXY_OPENAI_UPSTREAM: ${{ matrix.config.proxy_upstream || 'https://api.openai.com' }}
           KEY_PROXY_ANTHROPIC_API_KEY: ${{ matrix.config.agent == 'claude-code' && secrets.ANTHROPIC_API_KEY || '' }}
         run: |
-          [[ -n "$KEY_PROXY_OPENAI_API_KEY$KEY_PROXY_ANTHROPIC_API_KEY" ]] || { echo "::error::Missing model gateway credential"; exit 1; }
-          token=$(openssl rand -hex 24)
-          echo "::add-mask::$token"
-          host=$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)
-          KEY_PROXY_TOKEN="$token" nohup python3 base/.github/scripts/key_proxy.py \
-            --bind "$host" --port 8787 --log "$RUNNER_TEMP/proxy.log" > "$RUNNER_TEMP/proxy.out" 2>&1 &
-          curl --fail --silent --retry 8 --retry-connrefused "http://$host:8787/healthz" > /dev/null
-          echo "url=http://$host:8787" >> "$GITHUB_OUTPUT"
-          echo "token=$token" >> "$GITHUB_OUTPUT"
+          bash base/.github/scripts/start_key_proxy.sh
       - name: Resolve model gateway
         id: gateway
         uses: ./base/.github/actions/gateway-env
@@ -112,7 +99,7 @@ jobs:
           mercor_base_url: ${{ secrets.MERCOR_BASE_URL }}
           moonshot_api_key: ${{ !matrix.config.proxy_upstream && matrix.config.llm_provider == 'moonshot' && secrets.MOONSHOT_API_KEY || '' }}
           moonshot_base_url: ${{ secrets.MOONSHOT_BASE_URL }}
-      - name: Run Harbor and read its report
+      - name: Run Harbor rubric review
         env:
           GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
         run: uv run --project base --locked python base/.github/scripts/agent_review.py execute
@@ -125,45 +112,10 @@ jobs:
   report:
     needs: [check-trigger, judge]
     if: "!cancelled() && needs.check-trigger.outputs.task != ''"
-    runs-on: ubuntu-latest
     permissions:
       pull-requests: write
-    steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true  # 模型作业失败或超时也要在 PR 上说明缺少结果。
-        with:
-          pattern: model-result-*
-          path: reports
-      - name: Format results for this PR revision
-        id: render
-        env:
-          MATRIX: ${{ needs.check-trigger.outputs.matrix }}
-          HEAD_SHA: ${{ needs.check-trigger.outputs.head }}
-          MODE: ${{ needs.check-trigger.outputs.mode }}
-          PR: ${{ github.event.issue.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
-          [[ "$head" == "$HEAD_SHA" ]] || exit 0
-          python3 - <<'PY' > report.md
-          import json, os
-          from pathlib import Path
-
-          e = os.environ
-          title = "任务实现逐项评审" if e["MODE"] == "review" else "普通模型试跑"
-          print(f"### {title}\n\n受检提交 `{e['HEAD_SHA']}`")
-          for i, cfg in enumerate(json.loads(e["MATRIX"])):
-              print(f"\n**{cfg['agent']} · {cfg['model']}**\n")
-              path = Path(f"reports/model-result-{i}/result.txt")
-              body = path.read_text() if path.is_file() else "未取得有效结果，请检查运行日志和模型配置。"
-              for line in body.splitlines():
-                  print("    " + line)
-          print(f"\n[Actions 日志]({e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']})")
-          PY
-          echo "current=true" >> "$GITHUB_OUTPUT"
-      - uses: marocchino/sticky-pull-request-comment@v2
-        if: steps.render.outputs.current == 'true'
-        with:
-          header: scientific-agent-${{ needs.check-trigger.outputs.mode }}
-          number: ${{ github.event.issue.number }}
-          path: report.md
+    uses: ./.github/workflows/model-feedback-report.yml
+    with:
+      mode: review
+      head: ${{ needs.check-trigger.outputs.head }}
+      matrix: ${{ needs.check-trigger.outputs.matrix }}

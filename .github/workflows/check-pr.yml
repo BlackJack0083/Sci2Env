@@ -85,95 +85,19 @@ jobs:
             echo "task=$PACKAGE" >> "$GITHUB_OUTPUT"
           fi
 
-  validation:
-    name: Task validation
+  static:
+    name: Package rules
     needs: route
     if: needs.route.outputs.task != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      TASK: ${{ needs.route.outputs.task }}
-    steps:
-      # 任务内容固定到 PR head。检查程序与参考题库来自 base。运行任务的步骤不接收网关密钥。
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: pr
-          sparse-checkout: ${{ needs.route.outputs.task }}
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-      - name: Check required task package files
-        run: |
-          if [[ -n "$(find "pr/$TASK" -type l -print -quit)" ]]; then
-            echo "::error::Package contains a symbolic link in pr/$TASK"
-            exit 1
-          fi
-          for file in task.toml instruction.md environment/Dockerfile tests/Dockerfile tests/test.sh solution/solve.sh; do
-            if [[ ! -f "pr/$TASK/$file" ]]; then
-              echo "::error::Missing pr/$TASK/$file"
-              exit 1
-            fi
-          done
-      - name: Run task package static checks
-        env:
-          PYTHONSAFEPATH: "1"
-        run: |
-          uv sync --project base --locked --python 3.12
-          export PATH="$GITHUB_WORKSPACE/base/.venv/bin:$PATH"
-          checks=(
-            check-separate-verifier.sh
-            check-dockerfile-platform.sh
-            check-nproc.sh
-            check-dockerfile-references.sh
-            check-compose-host-binds.sh
-            check-verifier-tooling-baked.sh
-            check-trial-network-fetch.sh
-            check-pip-pinning.sh
-          )
+    uses: ./.github/workflows/static-checks.yml
+    with:
+      task: ${{ needs.route.outputs.task }}
 
-          # Run every check so the author can fix all failures in one revision.
-          failed=0
-          for check in "${checks[@]}"; do
-            echo "::group::$check"
-            if bash "base/ci_checks/$check" "pr/$TASK"; then
-              echo "- PASS $check" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "- FAIL $check" >> "$GITHUB_STEP_SUMMARY"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$failed"
-      - name: Resource-specific runner required
-        if: needs.route.outputs.backend == 'manual'
-        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Install Harbor
-        if: needs.route.outputs.backend == 'docker'
-        run: uv tool install --python 3.12 'harbor==0.27.0'
-      - name: Similarity
-        if: needs.route.outputs.backend == 'docker'
-        run: uv run --no-project --python 3.12 --with scikit-learn==1.6.1 python base/ci_checks/check-similarity.py "pr/$TASK" base/tasks
-      - name: Docker build
-        if: needs.route.outputs.backend == 'docker'
-        id: build
-        run: |
-          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-solver --context "pr/$TASK/environment"
-          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-verifier --context "pr/$TASK/tests"
-      - name: Oracle
-        if: needs.route.outputs.backend == 'docker'
-        run: |
-          harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
-          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json
-      - name: Nop
-        if: "!cancelled() && steps.build.outcome == 'success'"
-        run: |
-          harbor run -p "pr/$TASK" --agent nop --env docker --force-build -o trials --job-name nop
-          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 0)' trials/nop/*/result.json
+  validation:
+    name: Package execution
+    needs: [route, static]
+    if: needs.route.outputs.task != ''
+    uses: ./.github/workflows/validate-task-auto.yml
+    with:
+      task: ${{ needs.route.outputs.task }}
+      backend: ${{ needs.route.outputs.backend }}
