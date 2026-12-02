@@ -1,10 +1,13 @@
 name: Auto-label gpu
 
-# Label a PR when a changed task needs GPUs for the solver or verifier.
-# Read the pinned manifest through the API; labeling does not allocate a runner.
+# 当 PR 的差异中包含任务清单时，读取 PR head 上的清单。solver 或 verifier
+# 请求 GPU 就添加 gpu 标签；所有已改清单都未申请 GPU 时移除标签。
+# 通过 GitHub API 读取文件，带写权限的作业无需检出贡献者的代码。
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
+    paths:
+      - 'tasks/**/task.toml'
 
 permissions:
   pull-requests: write
@@ -19,13 +22,6 @@ jobs:
   label:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Detect gpu request and toggle label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -36,14 +32,35 @@ jobs:
         run: |
           set -euo pipefail
 
-          has_gpu=$(python3 .github/scripts/pr_gpu.py "$REPO" "$PR" "$HEAD_SHA")
+          # PR 可以修改多个清单；删除的清单在 head 上已经不存在。
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq \
+            '.[] | select(.status != "removed") | .filename | select(test("^tasks/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/task[.]toml$"))')
+
+          has_gpu=false
+          while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            has_gpu=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$REPO/contents/$file?ref=$HEAD_SHA" | python3 -c '
+          import sys, tomllib
+          task = tomllib.load(sys.stdin.buffer)
+          environments = (task.get("environment", {}), task.get("verifier", {}).get("environment", {}))
+          print("true" if any((env.get("gpus") or 0) > 0 for env in environments) else "false")
+          ')
+            [[ "$has_gpu" != true ]] || break
+          done <<< "$files"
+
+          # 新提交可能已经撤回清单变更；只更新本次读取的 head。
+          head=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+          [[ "$head" == "$HEAD_SHA" ]] || exit 0
 
           has_label=$(gh api "repos/$REPO/issues/$PR/labels" \
             --jq "[.[].name] | index(\"$LABEL\") != null")
 
           if [ "$has_gpu" = "true" ] && [ "$has_label" = "false" ]; then
             echo "Adding label: $LABEL"
-            gh label view "$LABEL" --repo "$REPO" >/dev/null 2>&1 || gh label create "$LABEL" --repo "$REPO" --color 5319e7 || gh label view "$LABEL" --repo "$REPO" >/dev/null
+            gh label view "$LABEL" --repo "$REPO" >/dev/null 2>&1 || \
+              gh label create "$LABEL" --repo "$REPO" --color 5319e7 || \
+              gh label view "$LABEL" --repo "$REPO" >/dev/null
             gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
           elif [ "$has_gpu" = "false" ] && [ "$has_label" = "true" ]; then
             echo "Removing label: $LABEL (no task.toml in PR requests a GPU)"

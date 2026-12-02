@@ -254,7 +254,7 @@ jobs:
         # would not be re-testing the build.
         trial: ${{ fromJson(needs.parse-config.outputs.trial_indices) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           repository: ${{ github.event.repository.full_name }}
           ref: ${{ needs.detect-tasks.outputs.head }}
@@ -428,7 +428,7 @@ jobs:
       pull-requests: write
     steps:
       # Base-branch checkout: the renderer is repo infrastructure, never PR code.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             .github/scripts/render_oracle_comment.py

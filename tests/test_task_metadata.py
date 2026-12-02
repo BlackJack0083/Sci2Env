@@ -1,8 +1,8 @@
 """Exercise PR metadata workflows without allocating a runner or calling GitHub."""
 
-import base64
 import io
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -10,9 +10,10 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import classify_task_pr
-import pr_gpu
 import task_overview
 
 
@@ -31,22 +32,44 @@ class MetadataTest(unittest.TestCase):
                 self.assertEqual(classify_task_pr.classify("o/r", 1), label)
                 self.assertEqual(classify_task_pr.is_infra("o/r", 1), infra)
 
-    def test_gpu_label_considers_unchanged_verifier_manifest(self):
-        manifest = base64.b64encode(b"[verifier.environment]\ngpus=1").decode()
-        result = subprocess.CompletedProcess([], 0, json.dumps({"content": manifest}), "")
-        with (patch("pr_gpu.pr_files", return_value=[CHANGE]),
-              patch("pr_gpu.subprocess.run", return_value=result) as read):
-            self.assertTrue(pr_gpu.requests_gpu("o/r", 1, "abc"))
-            self.assertIn(TASK + "/task.toml?ref=abc", read.call_args.args[0][-1])
-
-    def test_unavailable_gpu_manifest(self):
-        with (patch("pr_gpu.pr_files", return_value=[CHANGE]),
-              patch("pr_gpu.subprocess.run") as read):
-            read.return_value = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")
-            self.assertFalse(pr_gpu.requests_gpu("o/r", 1, "abc"))
-            read.return_value = subprocess.CompletedProcess([], 1, "", "gh: Server Error (HTTP 500)")
-            with self.assertRaises(subprocess.CalledProcessError):
-                pr_gpu.requests_gpu("o/r", 1, "abc")
+    @unittest.skipIf(sys.version_info < (3, 11), "The Ubuntu labeling job uses stdlib tomllib")
+    def test_gpu_workflow_reads_only_changed_manifests(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/auto-label-gpu.yml"
+        step = yaml.safe_load(workflow.read_text())["jobs"]["label"]["steps"][0]["run"]
+        # Exercise the actual workflow and jq selector with a local GitHub API fixture.
+        github = """
+gh() {
+  case "$*" in
+    *"/files --jq "*) jq -r "${!#}" <<< "$FILES" ;;
+    *"/contents/"*) echo "$MANIFEST"; return "$API_RC" ;;
+    *"/pulls/1 --jq "*) echo "$LIVE_HEAD" ;;
+    *"/labels --jq "*) echo "$HAS_LABEL" ;;
+    "label view "*) return 0 ;;
+    "pr edit "*) echo "EDIT $*" ;;
+    *) return 2 ;;
+  esac
+}
+"""
+        for filename, status, manifest, has_label, head, rc, expected in (
+            ("task.toml", "added", "[environment]\ngpus=1", "false", "abc", 0, "--add-label"),
+            ("task.toml", "modified", "[verifier.environment]\ngpus=2", "false", "abc", 0, "--add-label"),
+            ("task.toml", "modified", "[metadata]\ngpus=2", "true", "abc", 0, "--remove-label"),
+            ("task.toml", "removed", "", "true", "abc", 0, "--remove-label"),
+            ("tests/test.sh", "modified", "", "false", "abc", 1, ""),
+            ("task.toml", "added", "[environment]\ngpus=1", "false", "new-head", 0, ""),
+            ("task.toml", "modified", "", "true", "abc", 1, "error"),
+        ):
+            with self.subTest(filename=filename, status=status, manifest=manifest, head=head, rc=rc):
+                env = dict(os.environ, PATH=f"{Path(sys.executable).parent}:{os.environ['PATH']}",
+                           REPO="o/r", PR="1", LABEL="gpu", HEAD_SHA="abc", LIVE_HEAD=head,
+                           FILES=json.dumps([{"filename": TASK + "/" + filename, "status": status}]),
+                           HAS_LABEL=has_label, MANIFEST=manifest, API_RC=str(rc))
+                result = subprocess.run(["bash", "-c", github + step], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, expected != "error", result.stderr)
+                if expected.startswith("--"):
+                    self.assertIn(expected + " gpu", result.stdout)
+                else:
+                    self.assertNotIn("EDIT ", result.stdout)
 
     def test_overview_links_to_pinned_task_files(self):
         root = [{"name": "river", "type": "dir", "sha": "tree"}]

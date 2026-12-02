@@ -78,7 +78,7 @@ jobs:
         with:
           path: base
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           path: pr
           ref: ${{ needs.source.outputs.target }}
@@ -86,7 +86,7 @@ jobs:
           sparse-checkout-cone-mode: false
           allow-unsafe-pr-checkout: true
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         if: inputs.mode == 'verify'
         with:
           path: original

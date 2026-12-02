@@ -110,7 +110,7 @@ gpu_types = ["A100"]
 
 | 上游入口 | Sci2Env 的对应行为 |
 | --- | --- |
-| `auto-label-gpu`、`label-task-pr`、`task-pr-overview` | PR 创建或更新时识别 GPU 和 PR 类型，展示受检版本的材料目录；维护者可以用 `/overview` 刷新。普通框架 PR 可向 `infra_owners` 请求评审，该名单采用 YAML 多行列表。 |
+| `auto-label-gpu`、`label-task-pr`、`task-pr-overview` | PR 创建或更新时识别 PR 类型；PR 差异涉及 `tasks/**/task.toml` 时按清单更新 GPU 标签，展示受检版本的材料目录；维护者可以用 `/overview` 刷新。普通框架 PR 可向 `infra_owners` 请求评审，该名单采用 YAML 多行列表。 |
 | `validate-task`、`recheck-static` | `/validate` 重跑整套验证；`/check` 只重跑静态检查。两者复用写回时的工作流，固定同一提交。 |
 | `checks-passed`、`review-labels-trigger`、`review-labels`、`reassign-reviewer` | 通过可信的评审事件同步标签及原生 review request；`/reassign` 复用现有分派入口。 |
 | `task-fix-issue`、`infra-issue-owner`、`task-fix-pr-reviewers` | 修复 issue 回溯原题评审人，基础设施 issue 分给维护者；修复 PR 达到现有验收条件后，在当前池内优先邀请原领域和技术评审。 |

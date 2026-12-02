@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Base repo's default branch only — never the PR head.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             .github/scripts/classify_task_pr.py
@@ -45,6 +45,15 @@ jobs:
         run: |
           LABEL=$(python3 .github/scripts/classify_task_pr.py --repo "$REPO" --pr "$PR_NUMBER")
           CURRENT=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name')
+          # 撤回全部 task.toml 变更后，GPU 工作流的 paths 不再命中，
+          # 在常规 PR 标签同步时清除上一版留下的 gpu 标签。
+          if grep -Fxq gpu <<<"$CURRENT"; then
+            manifests=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq \
+              '.[].filename | select(test("^tasks/.+/task[.]toml$"))')
+            if [[ -z "$manifests" ]]; then
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label gpu
+            fi
+          fi
           if [ -z "$LABEL" ]; then
             LABEL=$(python3 .github/scripts/classify_task_pr.py --repo "$REPO" --pr "$PR_NUMBER" --infra)
           fi

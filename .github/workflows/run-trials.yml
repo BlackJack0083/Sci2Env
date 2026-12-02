@@ -24,7 +24,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       attempts: ${{ steps.plan.outputs.attempts }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
@@ -106,11 +106,11 @@ jobs:
       AGENT_CONFIG: ${{ toJSON(matrix.config) }}
       ATTEMPTS: ${{ needs.check-trigger.outputs.attempts }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           path: base
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.check-trigger.outputs.head }}
           path: pr
