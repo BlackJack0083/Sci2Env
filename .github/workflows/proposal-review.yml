@@ -79,11 +79,11 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      pull-requests: write
     # 分派前要先读 PR 的现有评论。按 PR 编号排队，避免两个运行同时读到
     # “尚未分派”，随后各发一条送审通知。
     concurrency:
-      group: proposal-review-${{ needs.check-trigger.outputs.number }}
+      group: scientific-pr-review-${{ needs.check-trigger.outputs.number }}
       queue: max
     env:
       PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
@@ -130,7 +130,7 @@ jobs:
         run: uv run --locked python .github/scripts/proposal_review.py publish
       # 从机器人已发布的本轮人工裁决恢复标签。即使上次写标签失败，重跑也无需再次审批。
       # 进入实现阶段后继续核对 Markdown 版本，单独推送构建文件可沿用批准标签。
-      - name: Sync proposal verdict labels
+      - name: Sync proposal verdict labels and review request
         if: >-
           !cancelled() && (needs.check-trigger.outputs.route == 'labels' ||
           steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')

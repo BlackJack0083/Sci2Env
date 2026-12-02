@@ -29,7 +29,7 @@ Candidate set per role:
         reviewers_final
 
 The candidate set is then filtered to remove excluded handles, and the
-least-loaded reviewer (by active PR review requests and pending proposal assignments)
+least-loaded reviewer (by outstanding individual review requests on open PRs)
 is printed to stdout. If the candidate set is empty, prints `EMPTY`.
 """
 
@@ -57,48 +57,16 @@ def candidates(data, role, field="", exclude=()):
     return []
 
 
-def pending_record(history):
-    return next((r for r in reversed(list(history)) if r["state"] in
-                 {"submitted", "registered", "approved", "declined", "revision-requested"}), {})
-
-
 def review_loads(repo, names):
-    """Count native review requests and still-open human proposal assignments."""
-    from proposal_review import api, items, records
+    """Count open PRs currently requesting a review from each candidate."""
+    from proposal_review import api
 
     counts = dict.fromkeys(names, 0)
-    # Fetch the outstanding review requests and the newest proposal comments for
-    # 50 PRs at a time. Older proposal rounds only need pagination on busy PRs.
-    owner, name = repo.split("/")
-    query = """query($owner: String!, $name: String!, $endCursor: String) {
-      repository(owner:$owner, name:$name) {
-        pullRequests(states:OPEN, first:50, after:$endCursor) {
-          pageInfo { hasNextPage endCursor }
-          nodes { number isDraft
-            reviewRequests(first:100) { nodes { requestedReviewer { ... on User { login } } } }
-            comments(last:6) { pageInfo { hasPreviousPage }
-              nodes { author { login __typename } body createdAt } }
-          }
-        }
-      }
-    }"""
-    pages = api("graphql", "--paginate", "--slurp", "-f", f"query={query}",
-                "-f", f"owner={owner}", "-f", f"name={name}")
+    pages = api(f"repos/{repo}/pulls?state=open&per_page=100", "--paginate", "--slurp")
     for page in pages:
-        for pr in page["data"]["repository"]["pullRequests"]["nodes"]:
-            requests = pr["reviewRequests"]["nodes"]
-            assigned = {(r["requestedReviewer"] or {}).get("login", "").lower() for r in requests}
-            if pr["isDraft"]:
-                tail = pr["comments"]
-                comments = [{"user": {"login": "github-actions[bot]" if (c["author"] or {}).get("__typename") == "Bot" and (c["author"] or {}).get("login") == "github-actions"
-                                      else (c["author"] or {}).get("login", "")},
-                             "body": c["body"], "created_at": c["createdAt"]} for c in tail["nodes"]]
-                last = pending_record(records(comments))
-                if not last and tail["pageInfo"]["hasPreviousPage"]:
-                    last = pending_record(records(items(f"repos/{repo}/issues/{pr['number']}/comments")))
-                if last.get("state") == "submitted":
-                    assigned.add(last["reviewer"].lower())
-            for login in counts.keys() & assigned:
+        for pr in page:
+            requested = {user["login"].lower() for user in pr["requested_reviewers"]}
+            for login in counts.keys() & requested:
                 counts[login] += 1
     return counts
 

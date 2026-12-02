@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from pick_reviewer import candidates, least_loaded
-from proposal_review import REVIEWER_POOL, api, current_verdict, items
+from proposal_review import REVIEWER_POOL, api, items, sync_proposal_request
 from slot_marker import SLOTS, cmd_set, find_markers, merge_slots
 
 APPROVED = {slot: f"{slot} review ✅" for slot in SLOTS}
@@ -40,12 +40,24 @@ def review_time(review):
     return review.get("submitted_at") or "", review["id"]
 
 
-def latest_reviews(reviews, head):
-    """Only a native decisive review of the tested commit can approve its slot."""
+def package_reviews(timeline, head):
+    """Read native decisions from the current Ready period of this PR."""
     latest = {}
-    for review in sorted(reviews, key=review_time):
-        if review["commit_id"] == head and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
-            latest[review["user"]["login"].lower()] = review
+    for event in timeline:
+        kind = event["event"]
+        if kind in {"ready_for_review", "convert_to_draft"}:
+            latest.clear()
+        elif kind == "reviewed" and event.get("commit_id") == head:
+            state = event["state"].upper()
+            if state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+                login = event["user"]["login"].lower()
+                if login not in latest or review_time(event) >= review_time(latest[login]):
+                    latest[login] = {**event, "state": state}
+        elif kind == "review_dismissed":
+            for login, review in latest.items():
+                if review["id"] == event["dismissed_review"]["review_id"]:
+                    latest[login] = {**review, "state": "DISMISSED"}
+                    break
     return latest
 
 
@@ -127,9 +139,12 @@ def reconcile(repo, number, branch, command=""):
     pr = api(endpoint)
     if pr["state"] != "open" or pr["base"]["ref"] != branch:
         return
+    # A submitted native review may clear the proposal invitation while its
+    # /approve, /revise or /decline is still outstanding. On hand-off this
+    # also retires any proposal invitation before requesting the package slots.
+    proposal = sync_proposal_request(f"repos/{repo}", number, pr)
     head = pr["head"]["sha"]
     labels = {label["name"] for label in pr["labels"]}
-    proposal = current_verdict(f"repos/{repo}", number, head)
     markers = find_markers(repo, number)
     active = proposal.get("state") == "approved" and not pr["draft"]
     if not active or not validated(repo, head, proposal["path"]):
@@ -142,7 +157,7 @@ def reconcile(repo, number, branch, command=""):
     previous = slots.copy()
     field = proposal["path"].split("/")[2]
     author = pr["user"]["login"].lower()
-    reviews = latest_reviews(items(f"{endpoint}/reviews"), head)
+    reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), head)
     if command:
         if not markers:
             raise ValueError("Reviewers have not yet been assigned")
@@ -152,7 +167,8 @@ def reconcile(repo, number, branch, command=""):
             break
         if not slots[slot]:
             slots[slot] = least_loaded(repo, candidates(REVIEWER_POOL, slot, field, [author, *slots.values()]))
-    if api(endpoint)["head"]["sha"] != head:
+    pr = api(endpoint)
+    if pr["head"]["sha"] != head or pr["draft"]:
         return
     passed, wanted = verdict(slots, reviews)
     summary = " · ".join(f"{s}: {slots[s] or '待配置'} {'✅' if s in passed else ''}".strip() for s in SLOTS)

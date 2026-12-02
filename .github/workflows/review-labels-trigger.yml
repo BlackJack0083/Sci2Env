@@ -9,7 +9,9 @@ on:
 permissions: {}
 jobs:
   capture-context:
-    if: github.event.action == 'dismissed' || github.event.review.state == 'approved' || github.event.review.state == 'changes_requested'
+    # Comment-only reviews also clear GitHub's pending request. A proposal still
+    # needs its assigned reviewer until a versioned decision command arrives.
+    if: github.event.pull_request.draft || github.event.action == 'dismissed' || github.event.review.state == 'approved' || github.event.review.state == 'changes_requested'
     runs-on: ubuntu-latest
     steps:
       - name: Save PR number

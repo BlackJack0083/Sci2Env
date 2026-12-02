@@ -37,12 +37,18 @@ def items(endpoint):
     return [item for page in pages for item in page]
 
 
+def proposal_record(comment):
+    line = comment["body"].partition("\n")[0]
+    if (comment["user"]["login"] == "github-actions[bot]"
+            and line.startswith(MARKER) and line.endswith(" -->")):
+        return json.loads(line[len(MARKER):-4])
+    return None
+
+
 def records(comments):
     for comment in comments:
-        line = comment["body"].partition("\n")[0]
-        if (comment["user"]["login"] == "github-actions[bot]"
-                and line.startswith(MARKER) and line.endswith(" -->")):
-            yield {**json.loads(line[len(MARKER):-4]), "posted_at": comment["created_at"]}
+        if record := proposal_record(comment):
+            yield {**record, "posted_at": comment["created_at"]}
 
 
 def post(endpoint, message, record=None):
@@ -226,9 +232,10 @@ def process(event, repo, emit=post, pinned_head=None):
     previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)
     reviewer = previous if previous in candidates else least_loaded(repo.removeprefix("repos/"), candidates)
     round_number = 1 + sum(r["state"] == "submitted" and r.get("head") == head for r in log)
-    submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": round_number}
+    submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": round_number,
+                 "native_request": "open"}
     ref = decision_ref(submitted)
-    emit(endpoint, f"请 @{reviewer} 审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
+    emit(endpoint, f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
          f"`/revise {ref}` 或 `/decline {ref}`，下一行写明理由。", submitted)
 
 
@@ -260,14 +267,63 @@ def publish(event, repo, number, head, output):
         post(f"{repo}/issues/{number}/comments", **comment)
 
 
+def sync_proposal_request(repo, number, pr):
+    """Keep the assigned reviewer requested until a proposal command settles the round."""
+    issue = f"{repo}/issues/{number}"
+    endpoint = f"{repo}/pulls/{number}/requested_reviewers"
+    submissions = []
+    latest = None
+    for comment in items(f"{issue}/comments"):
+        record = proposal_record(comment)
+        if not record:
+            continue
+        if record["state"] in {"submitted", "registered", *VERDICTS.values()}:
+            latest = record
+        if record["state"] == "submitted":
+            submissions.append((comment, record))
+
+    pending = None
+    if (pr["draft"] and latest and latest["state"] == "submitted"
+            and same_materials(repo, latest, pr["head"]["sha"], latest["path"])):
+        pending = latest
+    requested = {user["login"].lower() for user in pr["requested_reviewers"]}
+    wanted = pending["reviewer"] if pending else None
+    for comment, record in submissions:
+        login = record["reviewer"]
+        if record is pending:
+            state = "open"
+        elif record.get("native_request") == "open":
+            state = "closed"
+            if login != wanted and login in requested:
+                api(endpoint, "-X", "DELETE", "-f", f"reviewers[]={login}")
+                requested.remove(login)
+        else:
+            continue
+        # An outstanding request belongs to one round. Retire its marker once,
+        # so a later sync cannot remove the same person's package-review request.
+        # A pre-migration submission acquires the marker when first reconciled.
+        if record.get("native_request") != state:
+            body = comment["body"].partition("\n")[2]
+            metadata = {**record, "native_request": state}
+            api(f"{repo}/issues/comments/{comment['id']}", "-X", "PATCH",
+                "-f", f"body={MARKER}{json.dumps(metadata)} -->\n{body}")
+    if wanted and wanted not in requested:
+        api(endpoint, "-X", "POST", "-f", f"reviewers[]={wanted}")
+    return versioned_verdict(repo, latest or {}, pr["head"]["sha"])
+
+
+def versioned_verdict(repo, latest, head):
+    if latest.get("state") in VERDICTS.values() and same_materials(repo, latest, head, latest["path"]):
+        return latest
+    return {}
+
+
 def current_verdict(repo, number, head):
     """Return the last human decision if its round still covers this commit."""
     history = list(records(items(f"{repo}/issues/{number}/comments")))
     latest = next((r for r in reversed(history)
                    if r["state"] in {"registered", "submitted", *VERDICTS.values()}), {})
-    if latest.get("state") in VERDICTS.values() and same_materials(repo, latest, head, latest["path"]):
-        return latest
-    return {}
+    return versioned_verdict(repo, latest, head)
 
 
 def sync_labels(event, repo, number, head):
@@ -276,11 +332,11 @@ def sync_labels(event, repo, number, head):
     if (pr["state"] != "open" or pr["head"]["sha"] != head
             or pr["base"]["ref"] != event["repository"]["default_branch"]):
         return
+    latest = sync_proposal_request(repo, number, pr)
     issue = f"{repo}/issues/{number}"
     current = {label["name"] for label in pr["labels"]} & set(VERDICT_LABELS.values())
     # A registration starts a new round. Keep the old decision in the timeline,
     # but remove its label even if the new model review hasn't finished.
-    latest = current_verdict(repo, number, head)
     wanted = VERDICT_LABELS.get(latest.get("state"))
     for name in current - {wanted}:
         api(f"{issue}/labels/{quote(name, safe='')}", "-X", "DELETE")

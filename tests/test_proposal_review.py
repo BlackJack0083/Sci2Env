@@ -25,6 +25,8 @@ class ProposalEventsTest(unittest.TestCase):
         self.comparison = {"status": "ahead", "files": [{"filename": self.task + "/instruction.md"}]}
         self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
+        self.requests = set()
+        self.draft = True
         self.labels = {"science"}
         self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌"}
         self.clock = 0
@@ -42,7 +44,8 @@ class ProposalEventsTest(unittest.TestCase):
         return result
 
     def pr(self):
-        return {"number": 1, "state": "open", "draft": True, "body": self.body,
+        return {"number": 1, "state": "open", "draft": self.draft, "body": self.body,
+                "requested_reviewers": [{"login": login} for login in self.requests],
                 "labels": [{"name": name} for name in self.labels],
                 "base": {"ref": "main"}, "head": {"sha": self.head},
                 "author_association": "NONE", "user": {"login": "author"},
@@ -51,6 +54,18 @@ class ProposalEventsTest(unittest.TestCase):
     def api(self, url, *args):
         if url.endswith("/pulls/1"):
             return self.pr()
+        if url.endswith("/requested_reviewers"):
+            login = args[-1].removeprefix("reviewers[]=")
+            if args[1] == "DELETE":
+                self.requests.remove(login)
+            else:
+                self.assertNotIn(login, self.requests)
+                self.requests.add(login)
+            return {}
+        if "/issues/comments/" in url:
+            self.assertEqual(args[1], "PATCH")
+            self.comments[int(url.rsplit("/", 1)[1]) - 1]["body"] = args[-1].removeprefix("body=")
+            return {}
         if "/files?" in url:
             return [[{"filename": self.task + "/instruction.md", "status": "added", "sha": self.blob}]]
         if "/compare/" in url:
@@ -86,7 +101,7 @@ class ProposalEventsTest(unittest.TestCase):
         if "/comments?" in url:
             return [list(self.comments)]
         self.assertTrue(url.endswith("/comments"))
-        self.comments.append({"body": args[-1].removeprefix("body="),
+        self.comments.append({"id": len(self.comments) + 1, "body": args[-1].removeprefix("body="),
                               "created_at": self.pr()["updated_at"], "user": {"login": "github-actions[bot]"}})
         return self.comments[-1]
 
@@ -148,12 +163,70 @@ class ProposalEventsTest(unittest.TestCase):
         create.assert_called_once_with(["gh", "label", "create", "proposal-approved ✅", "--repo",
                                        "example/science", "--color", "1a7f37", "--force"], check=True)
 
+    def test_native_request_lifecycle(self):
+        self.requests.add("manual")
+        self.event("opened")
+        self.sync()
+        self.sync()
+        self.assertEqual(self.requests, {"manual", "scientist"})
+        # Native reviews (including an approval) are not proposal decisions.
+        self.requests.remove("scientist")
+        self.sync()
+        self.assertEqual(self.requests, {"manual", "scientist"})
+        self.event("created", "scientist", command=f"/revise {self.head}\nClarify the units.")
+        self.sync()
+        self.assertEqual(self.requests, {"manual"})
+        self.blob, self.head = "d" * 40, "e" * 40
+        self.event("synchronize")
+        self.sync()
+        self.assertEqual(self.requests, {"manual", "scientist"})
+        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.sync()
+        self.assertEqual(self.requests, {"manual"})
+        self.draft = False
+        self.requests.add("scientist")  # A later package-review request to the same person.
+        self.sync()
+        self.assertEqual(self.requests, {"manual", "scientist"})
+
+    def test_failed_review_request_is_retried_from_the_existing_round(self):
+        self.event("opened")
+        def reject_request(url, *args):
+            if url.endswith("/requested_reviewers"):
+                raise RuntimeError("GitHub unavailable")
+            return self.api(url, *args)
+        with patch("proposal_review.api", side_effect=reject_request), self.assertRaises(RuntimeError):
+            self.sync()
+        self.sync()
+        self.assertEqual(self.requests, {"scientist"})
+        self.assertEqual(self.states().count("submitted"), 1)
+
+    def test_ready_handoff_releases_only_the_proposal_invitation_once(self):
+        self.event("opened")
+        self.sync()
+        self.requests.add("manual")
+        self.draft = False
+        self.sync()
+        self.assertEqual(self.requests, {"manual"})
+        self.requests.add("scientist")
+        self.sync()
+        self.assertEqual(self.requests, {"scientist", "manual"})
+
+    def test_legacy_pending_assignment_and_decline(self):
+        self.event("opened")
+        self.comments[-1]["body"] = self.comments[-1]["body"].replace(', "native_request": "open"', '')
+        self.sync()
+        self.assertEqual(self.requests, {"scientist"})
+        self.event("created", "scientist", command=f"/decline {self.head}\nAlready covered.")
+        self.sync()
+        self.assertFalse(self.requests)
+
     def test_open_registers_and_reports_once(self):
         self.event("opened")
         self.event("synchronize")
         self.assertEqual(self.states(), ["registered", "feedback", "submitted"])
         self.model.assert_called_once_with(self.text + "\n\n## solution/solution.md\n\n复现步骤")
-        self.assertIn("@scientist", str(self.comments))
+        self.sync()
+        self.assertEqual(self.requests, {"scientist"})
 
     def test_submit_revise_resubmit_and_approve(self):
         self.event("opened")

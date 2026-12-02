@@ -30,7 +30,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.mock("REVIEWER_POOL", pool)
         self.mock("api", side_effect=self.api)
         self.mock("items", side_effect=lambda endpoint: self.reviews)
-        self.mock("current_verdict", return_value={"state": "approved", "path": "tasks/science/physics/task"})
+        self.mock("sync_proposal_request", return_value={"state": "approved", "path": "tasks/science/physics/task"})
         self.mock("validated", side_effect=lambda *args: self.valid)
         self.mock("find_markers", side_effect=lambda *args: [(1, self.slots)] if self.slots else [])
         self.mock("cmd_set", side_effect=lambda a: self.slots.update({s: getattr(a, s) for s in pr_review.SLOTS}))
@@ -57,7 +57,7 @@ class ReviewFlowTest(unittest.TestCase):
         pr_review.reconcile("owner/repo", 1, "main", cmd)
 
     def vote(self, who, state):
-        self.reviews.append({"id": len(self.reviews) + 1, "user": {"login": who},
+        self.reviews.append({"event": "reviewed", "id": len(self.reviews) + 1, "user": {"login": who},
                              "state": state, "commit_id": self.pr["head"]["sha"]})
         self.requests.discard(who)
         self.sync()
@@ -119,19 +119,22 @@ class ReuseTest(unittest.TestCase):
         with patch("slot_marker._gh_json", return_value=pages):
             self.assertEqual([i for i, slots in find_markers("owner/repo", 1)], [2])
 
-    def test_picker_counts_open_proposals_and_native_requests(self):
-        def comment(state):
-            body = '<!-- sci2env-proposal ' + json.dumps({"state": state, "reviewer": "alice"}) + ' -->'
-            return {"author": {"login": "github-actions", "__typename": "Bot"}, "createdAt": "", "body": body}
+    def test_loads_count_only_pending_users_on_open_prs(self):
+        pages = [[{"requested_reviewers": [{"login": "ALICE"}, {"login": "bob"}]},
+                  {"requested_reviewers": []}], [{"requested_reviewers": [{"login": "bob"}]}]]
+        with patch("proposal_review.api", return_value=pages) as request:
+            self.assertEqual(pick_reviewer.review_loads("o/r", ["alice", "bob", "c"]), {"alice": 1, "bob": 2, "c": 0})
+            request.assert_called_once_with("repos/o/r/pulls?state=open&per_page=100", "--paginate", "--slurp")
 
-        def pr(draft, requests, comments):
-            return {"number": 1, "isDraft": draft, "reviewRequests": {"nodes": [
-                {"requestedReviewer": {"login": r}} for r in requests]},
-                "comments": {"nodes": comments, "pageInfo": {"hasPreviousPage": False}}}
-        nodes = [pr(True, [], [comment("submitted")]), pr(False, ["bob"], []),
-                 pr(True, [], [comment("submitted"), comment("approved")])]
-        with patch("proposal_review.api", return_value=[{"data": {"repository": {"pullRequests": {"nodes": nodes}}}}]):
-            self.assertEqual(pick_reviewer.review_loads("owner/repo", ["alice", "bob"]), {"alice": 1, "bob": 1})
+    def test_package_reviews_begin_at_latest_ready_transition(self):
+        def vote(i):
+            return {"id": i, "event": "reviewed", "state": "approved", "commit_id": "same", "user": {"login": "alice"}}
+        timeline = [vote(1), {"event": "ready_for_review"}]
+        self.assertEqual(pr_review.package_reviews(timeline, "same"), {})
+        timeline.append(vote(2))
+        self.assertEqual(pr_review.package_reviews(timeline, "same")["alice"]["state"], "APPROVED")
+        timeline.append({"event": "review_dismissed", "dismissed_review": {"review_id": 2}})
+        self.assertEqual(pr_review.package_reviews(timeline, "same")["alice"]["state"], "DISMISSED")
 
     def test_only_reported_execution_checks_count(self):
         run = {"status": "completed", "conclusion": "success", "details_url": "https://github.com/o/r/actions/runs/52"}
