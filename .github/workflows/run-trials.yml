@@ -17,6 +17,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      runner: ${{ steps.plan.outputs.runner }}
+      backend: ${{ steps.plan.outputs.backend }}
       head: ${{ steps.plan.outputs.head }}
       task: ${{ steps.plan.outputs.task }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -33,6 +35,7 @@ jobs:
       - name: Resolve the approved package and configured models
         id: plan
         env:
+          GPU_RUNNER: ${{ vars.SCI2ENV_GPU_RUNNER }}
           MODE: run
           PR: ${{ github.event.issue.number }}
           ACTOR: ${{ github.event.comment.user.login }}
@@ -88,7 +91,7 @@ jobs:
   trials:
     needs: check-trigger
     if: needs.check-trigger.outputs.task != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.check-trigger.outputs.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -117,6 +120,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
+      - name: Check Docker GPU access
+        if: needs.check-trigger.outputs.backend == 'docker-gpu'
+        run: uv run --no-project --python 3.12 python base/.github/scripts/check_gpu_runner.py "pr/$TASK/task.toml"
+
       - name: Install Harbor
         run: uv tool install --python 3.12 'harbor==0.27.0'
 
@@ -159,6 +166,7 @@ jobs:
       - name: Run agent trial
         env:
           GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
+          BACKEND: ${{ needs.check-trigger.outputs.backend }}
           AGENT: ${{ matrix.config.agent }}
           MODEL: ${{ matrix.config.model }}
         run: |
@@ -172,6 +180,8 @@ jobs:
             EXTRA_FLAGS+=("$(printf '%s' "$item" | base64 -d)")
           done < <(jq -r '[((.kwargs // {}) | to_entries[] | "--ak", "\(.key)=\(.value)"),
                             ((.env // {}) | to_entries[] | "--ae", "\(.key)=\(.value)")][] | @base64' <<< "$AGENT_CONFIG")
+          # Each GPU trial reserves its requested devices on this runner.
+          [[ "$BACKEND" != docker-gpu ]] || EXTRA_FLAGS+=(--n-concurrent 1)
           harbor run -p "pr/$TASK" --agent "$AGENT" -m "$MODEL" --env docker -k "$ATTEMPTS" -o jobs --job-name run "${EXTRA_FLAGS[@]}"
       - name: Save results for the PR
         run: python3 base/.github/scripts/render_agent_result.py

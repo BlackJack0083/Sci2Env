@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 from pick_reviewer import candidates, least_loaded
 from proposal_review import REVIEWER_POOL, api, items, sync_proposal_request
+from task_reviewers import lookup
 from slot_marker import SLOTS, cmd_set, find_markers, merge_slots
 
 APPROVED = {slot: f"{slot} review ✅" for slot in SLOTS}
@@ -162,11 +163,16 @@ def reconcile(repo, number, branch, command=""):
         if not markers:
             raise ValueError("Reviewers have not yet been assigned")
         reassign(command, slots, field, author, repo, reviews, len(verdict(slots, reviews)[0] & set(SLOTS[:2])) == 2)
+    original = {}
+    if "task fix" in labels and not markers:
+        original = lookup(repo, proposal["path"], REVIEWER_POOL)["slots"]
     for slot in SLOTS:
         if slot == "final" and not all(APPROVED[s] in verdict(slots, reviews)[1] for s in SLOTS[:2]):
             break
         if not slots[slot]:
-            slots[slot] = least_loaded(repo, candidates(REVIEWER_POOL, slot, field, [author, *slots.values()]))
+            pool = candidates(REVIEWER_POOL, slot, field, [author, *slots.values()])
+            returning = (original.get(slot) or "").lower()
+            slots[slot] = returning if returning and returning in pool else least_loaded(repo, pool)
     pr = api(endpoint)
     if pr["head"]["sha"] != head or pr["draft"]:
         return

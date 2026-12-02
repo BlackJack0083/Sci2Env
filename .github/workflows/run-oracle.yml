@@ -94,7 +94,7 @@ jobs:
           COMMENT_BODY: ${{ needs.check-trigger.outputs.overrides }}
         run: |
           if ! [[ "$COMMENT_BODY" =~ ^[[:space:]]*/oracle([[:space:]]+trials=[0-9]+)?[[:space:]]*$ ]]; then
-            echo "::error::Use /oracle or /oracle trials=N (CPU Docker)."
+            echo "::error::Use /oracle or /oracle trials=N (Docker)."
             exit 1
           fi
           # `trials=N` fans the oracle out over N runs. Repeat runs expose flaky
@@ -126,6 +126,8 @@ jobs:
       pull-requests: read
       issues: read
     outputs:
+      runner: ${{ steps.detect.outputs.runner }}
+      backend: ${{ steps.detect.outputs.backend }}
       head: ${{ steps.detect.outputs.head }}
       tasks: ${{ steps.detect.outputs.tasks }}
       has_tasks: ${{ steps.detect.outputs.has_tasks }}
@@ -138,34 +140,31 @@ jobs:
         run: |
           uv sync --locked --python 3.12
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      - name: Resolve the approved CPU task at this PR head
+      - name: Resolve the approved Docker task at this PR head
         id: detect
         working-directory: .github/scripts
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.check-trigger.outputs.pr_number }}
+          GPU_RUNNER: ${{ vars.SCI2ENV_GPU_RUNNER }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           python3 - <<'PYTHON'
           import json, os
-          from proposal_review import TASK_FILE, api, current_verdict
-          from validation_route import package_backend
+          from validation_route import approved_implementation
 
-          repo = "repos/" + os.environ["GITHUB_REPOSITORY"]
-          number = os.environ["PR"]
-          pr = api(f"{repo}/pulls/{number}")
-          head = pr["head"]["sha"]
-          record = current_verdict(repo, number, head)
-          tasks = []
-          if pr["state"] == "open" and pr["base"]["ref"] == os.environ["DEFAULT_BRANCH"] and record.get("state") == "approved":
-              task = record["path"]
-              match = TASK_FILE.fullmatch(task + "/task.toml")
-              if match and match[1] == task and package_backend(repo, task, head) == "docker":
-                  files = api(f"{repo}/contents/{task}?ref={head}")
-                  if any(f["name"] == "task.toml" and f["type"] == "file" for f in files):
-                      tasks = [task]
+          package = approved_implementation("repos/" + os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ["DEFAULT_BRANCH"])
+          head, tasks, runner, backend = "", [], "ubuntu-latest", ""
+          if package:
+              backend = package["backend"]
+              if backend == "docker-gpu":
+                  runner = os.environ["GPU_RUNNER"]
+                  if not runner:
+                      raise SystemExit("GPU task: configure SCI2ENV_GPU_RUNNER")
+              if backend != "manual":
+                  head, tasks = package["head"], [package["task"]]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"head={head}", f"tasks={json.dumps(tasks)}", f"has_tasks={str(bool(tasks)).lower()}", sep="\n", file=output)
+              print(f"runner={runner}", f"backend={backend}", f"head={head}", f"tasks={json.dumps(tasks)}", f"has_tasks={str(bool(tasks)).lower()}", sep="\n", file=output)
           PYTHON
 
   acknowledge:
@@ -244,7 +243,7 @@ jobs:
   oracle:
     needs: [check-trigger, detect-tasks, parse-config, post-placeholder]
     if: needs.detect-tasks.outputs.has_tasks == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.detect-tasks.outputs.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -274,6 +273,18 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
+
+      - uses: actions/checkout@v4
+        if: needs.detect-tasks.outputs.backend == 'docker-gpu'
+        with:
+          path: base
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Check Docker GPU access
+        if: needs.detect-tasks.outputs.backend == 'docker-gpu'
+        env:
+          TASK_PATH: ${{ matrix.task }}
+        run: uv run --no-project --python 3.12 python base/.github/scripts/check_gpu_runner.py "pr/$TASK_PATH/task.toml"
 
       - name: Install Harbor
         run: uv tool install --python 3.12 'harbor==0.27.0'

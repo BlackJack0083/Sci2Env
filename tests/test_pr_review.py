@@ -54,6 +54,17 @@ class ReviewFlowTest(unittest.TestCase):
         self.pr["labels"] = [{"name": name} for name in self.labels]
         return self.pr
 
+    def test_repair_routes_original_eligible_reviewers_after_validation(self):
+        self.labels.add("task fix")
+        lookup = self.mock("lookup", return_value={"slots": {"domain": "domain", "technical": "technical"}})
+        self.valid = False
+        self.sync()
+        lookup.assert_not_called()
+        self.valid = True
+        self.sync()
+        lookup.assert_called_once()
+        self.assertEqual(self.requests, {"domain", "technical"})
+
     def sync(self, cmd=""):
         pr_review.reconcile("owner/repo", 1, "main", cmd)
 
@@ -145,20 +156,30 @@ class ReuseTest(unittest.TestCase):
             self.assertFalse(pr_review.validated("o/r", "abc", "task"))
 
     def test_gateway_plan_uses_the_selected_secret_name(self):
-        pr = {"state": "open", "base": {"ref": "main"}, "head": {"sha": "abc"}}
         cfg = {"gateways": {"lab": {"base_url": "https://lab.example/v1", "api_key_secret": "LAB_KEY",
                                      "surfaces": ["openai"]}}, "harbor_run": {"env": "docker", "trials": 2,
                "agents": [{"llm_provider": "lab", "agent": "terminus-2", "model": "openai/lab", "run": True}]}}
-        record = {"state": "approved", "path": "tasks/a/b/c"}
-        with (tempfile.NamedTemporaryFile() as f, patch.dict(os.environ, {"GITHUB_OUTPUT": f.name}),
-              patch("agent_review.api", side_effect=[{"permission": "write"}, pr, [{"name": "task.toml", "type": "file"}]]),
-              patch("agent_review.current_verdict", return_value=record), patch("agent_review.validated", return_value=True),
-              patch("agent_review.yaml.safe_load", return_value=cfg)):
-            agent_review.plan("o/r", 1, "maintainer", "run", "main")
-            out = dict(line.split("=", 1) for line in Path(f.name).read_text().splitlines())
-        self.assertEqual(out["attempts"], "2")
-        model = json.loads(out["matrix"])[0]
-        self.assertEqual((model["proxy_secret"], model["proxy_upstream"]), ("LAB_KEY", "https://lab.example"))
+        for backend, label, expected in (
+            ("docker", "", "ubuntu-latest"), ("docker-gpu", "lab-gpu", "lab-gpu"),
+            ("docker-gpu", "", None), ("manual", "", None),
+        ):
+            package = {"head": "abc", "task": "tasks/a/b/c", "backend": backend}
+            with (self.subTest(backend=backend, label=label), tempfile.NamedTemporaryFile() as f,
+                  patch.dict(os.environ, {"GITHUB_OUTPUT": f.name, "GPU_RUNNER": label}),
+                  patch("agent_review.api", return_value={"permission": "write"}),
+                  patch("agent_review.approved_implementation", return_value=package),
+                  patch("agent_review.validated", return_value=True),
+                  patch("agent_review.yaml.safe_load", return_value=cfg)):
+                if expected is None:
+                    with self.assertRaises(ValueError):
+                        agent_review.plan("o/r", 1, "maintainer", "run", "main")
+                    continue
+                agent_review.plan("o/r", 1, "maintainer", "run", "main")
+                out = dict(line.split("=", 1) for line in Path(f.name).read_text().splitlines())
+                self.assertEqual(out["runner"], expected)
+                self.assertEqual(out["attempts"], "2")
+                model = json.loads(out["matrix"])[0]
+                self.assertEqual((model["proxy_secret"], model["proxy_upstream"]), ("LAB_KEY", "https://lab.example"))
 
     def test_solver_scores_and_judge_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

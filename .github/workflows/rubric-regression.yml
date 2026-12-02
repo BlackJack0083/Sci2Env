@@ -1,0 +1,61 @@
+name: Proposal rubric regression
+
+# Changes to the rubric, examples, or evaluator exercise the offline suite.
+# Live model calibration is an explicit invocation on the default branch.
+on:
+  pull_request:
+    paths:
+      - rubrics/task-proposal.md
+      - ci_checks/rubric_review.py
+      - tools/proposal_eval.py
+      - tests/fixtures/proposal-eval.json
+      - tests/test_proposal_eval.py
+      - .github/workflows/rubric-regression.yml
+  workflow_dispatch:
+    inputs:
+      live:
+        type: boolean
+        default: false
+        description: Compare live model decisions to the expert-labeled examples
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Check labeled examples and evaluator
+        run: |
+          uv sync --locked --python 3.12
+          .venv/bin/python -m tools.proposal_eval
+          .venv/bin/python -m unittest discover -s tests -p test_proposal_eval.py
+
+  live:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.live
+    needs: regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve the configured proposal judge
+        id: config
+        env:
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+        run: |
+          uv sync --locked --python 3.12
+          cd ci_checks
+          ../.venv/bin/python -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
+      - name: Compare model decisions with expected decisions
+        env:
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+          SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
+        run: .venv/bin/python -m tools.proposal_eval --live

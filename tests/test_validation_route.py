@@ -42,7 +42,26 @@ class WritebackTest(unittest.TestCase):
         self.assertFalse(self.select(paths=("solution/solution.md",)))
         self.assertFalse(self.select(current="newer"))
 
-    def test_dedicated_resources(self):
-        for cfg in ('[environment]\ngpus=1', '[environment]\nbackend="modal"', '[verifier.environment]\ngpus=1'):
-            with self.subTest(cfg=cfg):
-                self.assertEqual(self.select(config=cfg)["backend"], "manual")
+    def test_solver_and_verifier_resource_routes(self):
+        for config, backend in (
+            ("[environment]\ngpus=1", "docker-gpu"),
+            ("[verifier.environment]\ngpus=2", "docker-gpu"),
+            ("[environment]\ngpus=0", "docker"),
+            ('[environment]\nbackend="modal"\ngpus=1', "manual"),
+            ('[environment]\ngpus=1\n[verifier.environment]\ntpu="v4"', "manual"),
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(self.select(config=config)["backend"], backend)
+
+    def test_gpu_visibility_and_supported_models(self):
+        from check_gpu_runner import check_devices
+        cfg = {"verifier": {"environment": {"gpus": 2, "gpu_types": ["L4"]}}}
+        check_devices(cfg, ["NVIDIA L4", "NVIDIA L4"])
+        check_devices({"environment": {"gpus": 1, "gpu_types": ["any"]}}, ["NVIDIA H100"])
+        a100 = {"environment": {"gpus": 1, "gpu_types": ["A100-80GB"]}}
+        check_devices(a100, ["NVIDIA A100-SXM4-80GB"])
+        with self.assertRaises(ValueError):
+            check_devices(a100, ["NVIDIA A100-SXM4-40GB"])
+        for devices in ([], ["NVIDIA L4"], ["NVIDIA L4", "NVIDIA L40"]):
+            with self.subTest(devices=devices), self.assertRaises(ValueError):
+                check_devices(cfg, devices)

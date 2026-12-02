@@ -57,13 +57,39 @@ def package_backend(repo, task, head):
     if not config:
         # Route incomplete write-backs to the required-files check for a precise error.
         return "docker"
+    return config_backend(repo, config)
+
+
+def config_backend(repo, config):
     blob = api(f"{repo}/git/blobs/{config['sha']}")
     cfg = tomllib.loads(base64.b64decode(blob["content"]).decode())
+    gpu = False
     for env in (cfg.get("environment", {}), cfg.get("verifier", {}).get("environment", {})):
         backend = env.get("backend") or env.get("validate_env") or "docker"
-        if backend != "docker" or env.get("gpus") or env.get("tpus"):
+        if backend != "docker" or env.get("tpu") or env.get("tpus"):
             return "manual"
-    return "docker"
+        gpu = gpu or (env.get("gpus") or 0) > 0
+    return "docker-gpu" if gpu else "docker"
+
+
+def approved_implementation(repo, number, branch):
+    """Resolve the approved implementation and resource route at one PR head."""
+    pr = api(f"{repo}/pulls/{number}")
+    if pr["state"] != "open" or pr["base"]["ref"] != branch:
+        return None
+    head = pr["head"]["sha"]
+    record = current_verdict(repo, number, head)
+    if record.get("state") != "approved":
+        return None
+    task = record["path"]
+    match = TASK_FILE.fullmatch(task + "/task.toml")
+    if not match or match[1] != task:
+        raise ValueError(f"Invalid task directory: {task}")
+    files = api(f"{repo}/contents/{task}?ref={head}")
+    config = next((f for f in files if f["name"] == "task.toml" and f["type"] == "file"), None)
+    if not config:
+        raise ValueError("This revision has no task.toml implementation")
+    return {"head": head, "task": task, "backend": config_backend(repo, config)}
 
 
 if __name__ == "__main__":

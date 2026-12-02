@@ -1,0 +1,144 @@
+name: Validate Task
+
+# /validate reruns the entire validation gate for an approved implementation.
+# /check dispatches only the static rules. Both pin one PR revision and execute
+# the same read-only jobs used on an automatic implementation write-back.
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number to validate
+        required: true
+        type: number
+      checks_only:
+        description: Run only static checks
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  check-trigger:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event.issue.pull_request && github.event.comment.body == '/validate')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      task: ${{ steps.package.outputs.task }}
+      head: ${{ steps.package.outputs.head }}
+      backend: ${{ steps.package.outputs.backend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve approved implementation
+        id: package
+        env:
+          PR: ${{ inputs.pr_number || github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq '.permission')
+          [[ "$role" == admin || "$role" == maintain || "$role" == write ]] || exit 0
+          uv sync --locked --python 3.12
+          export PYTHONPATH=.github/scripts
+          .venv/bin/python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import os
+          from validation_route import approved_implementation
+          package = approved_implementation("repos/" + os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ["BRANCH"])
+          for name, value in (package or {}).items():
+              print(f"{name}={value}")
+          PYTHON
+
+  static:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.task != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/static-checks.yml
+    with:
+      task: ${{ needs.check-trigger.outputs.task }}
+      head: ${{ needs.check-trigger.outputs.head }}
+
+  validation:
+    needs: [check-trigger, static]
+    if: >-
+      !inputs.checks_only && needs.check-trigger.outputs.backend != 'manual' &&
+      (needs.check-trigger.outputs.backend != 'docker-gpu' || vars.SCI2ENV_GPU_RUNNER != '')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/validate-task-auto.yml
+    with:
+      task: ${{ needs.check-trigger.outputs.task }}
+      head: ${{ needs.check-trigger.outputs.head }}
+      backend: ${{ needs.check-trigger.outputs.backend }}
+
+  report:
+    needs: [check-trigger, static, validation]
+    outputs:
+      full_check: ${{ steps.result.outputs.header == 'task-validation' }}
+    if: "!cancelled() && needs.check-trigger.outputs.task != ''"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Report results on the tested revision
+        id: result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number || github.event.issue.number }}
+          HEAD: ${{ needs.check-trigger.outputs.head }}
+          TASK: ${{ needs.check-trigger.outputs.task }}
+          STATIC: ${{ needs.static.result }}
+          EXECUTION: ${{ needs.validation.result }}
+          STATIC_ONLY: ${{ inputs.checks_only || false }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
+          [[ "$current" == "$HEAD" ]] || exit 0
+          if [[ "$STATIC_ONLY" == true ]]; then
+            echo "header=task-static-recheck" >> "$GITHUB_OUTPUT"
+            printf 'Static checks: **%s**. [Log](%s) · `%s`\n' "$STATIC" "$URL" "$HEAD" > report.md
+          else
+            echo "header=task-validation" >> "$GITHUB_OUTPUT"
+            printf 'Static checks: **%s** · execution: **%s**. [Log](%s) · `%s`\n' "$STATIC" "$EXECUTION" "$URL" "$HEAD" > report.md
+            conclusion=failure
+            if [[ "$STATIC:$EXECUTION" == success:skipped ]]; then
+              conclusion=action_required
+              echo 'This task requires a configured GPU runner or a supported execution backend.' >> report.md
+            elif [[ "$STATIC:$EXECUTION" == success:success ]]; then
+              conclusion=success
+            fi
+            jq -n --arg t "$TASK" --arg c "$conclusion" '{($t):$c}' > conclusions.json
+            bash .github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD" "$URL" conclusions.json
+          fi
+      - uses: marocchino/sticky-pull-request-comment@v2
+        if: steps.result.outputs.header != ''
+        with:
+          number: ${{ inputs.pr_number || github.event.issue.number }}
+          header: ${{ steps.result.outputs.header }}
+          path: report.md
+
+  reviewers:
+    needs: report
+    if: needs.report.outputs.full_check == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: write
+    uses: ./.github/workflows/checks-passed.yml
+    with:
+      pr_number: ${{ format('{0}', inputs.pr_number || github.event.issue.number) }}

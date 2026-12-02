@@ -1,0 +1,133 @@
+name: Task PR Overview
+
+on:
+  # Render the pinned task directory from GitHub metadata on each PR update.
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "tasks/**"
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+# One overview per PR at a time, newest wins (as in terminal-bench): without
+# it, two quick pushes race and the older run can post last. Every PR comment
+# fires this workflow, so a comment that is not an /overview gets a group of
+# its own -- otherwise any chatter would cancel a running overview.
+concurrency:
+  group: >-
+    task-pr-overview-${{ github.event.pull_request.number || github.event.issue.number }}${{
+    github.event_name == 'issue_comment' && !(startsWith(github.event.comment.body, '/overview') || contains(github.event.comment.body, fromJSON('"\n/overview"')))
+    && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  check-trigger:
+    # Prefilter (runner-free): a non-matching comment skips this job without
+    # taking a runner. A superset of the step's own match below, so no real
+    # command is dropped; comment-triggered runs were queueing by the hundred.
+    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '/overview')
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      pr_number: ${{ steps.check.outputs.pr_number }}
+      head_sha: ${{ steps.check.outputs.head_sha }}
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check trigger conditions
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_USER: ${{ github.event.comment.user.login }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ISSUE_PR_URL: ${{ github.event.issue.pull_request.html_url }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Slash commands must come from the author's own prose. Ignore markdown that
+          # quotes or displays a command rather than issuing one: fenced code blocks,
+          # blockquotes (re-quoting a comment must not re-run its commands), and inline
+          # code spans (writing `/run` to discuss it is not invoking it). Sanitizing here
+          # also cleans the `overrides` output parse-config reads, so a quoted or
+          # fenced trials=/agents= cannot leak into a real invocation.
+          COMMENT_BODY=$(printf '%s\n' "$COMMENT_BODY" \
+            | awk 'BEGIN{f=0} /^[[:space:]]*```/{f=!f; next} !f' \
+            | grep -vE '^[[:space:]]*>' \
+            | sed 's/`[^`]*`//g' \
+            || true)
+          if [[ "$EVENT_NAME" == "pull_request_target" ]]; then
+            echo "should_run=true" >> $GITHUB_OUTPUT
+            echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+            echo "head_sha=$HEAD_SHA" >> $GITHUB_OUTPUT
+          elif [[ "$EVENT_NAME" == "issue_comment" ]]; then
+            if [[ -n "$ISSUE_PR_URL" ]] && [[ "$COMMENT_BODY" == "/overview" ]]; then
+              PERMISSION=$(gh api "repos/${REPO}/collaborators/${COMMENT_USER}/permission" --jq '.role_name // .permission' 2>/dev/null || echo "none")
+              if [[ "$PERMISSION" == "admin" || "$PERMISSION" == "maintain" || "$PERMISSION" == "write" ]]; then
+                echo "should_run=true" >> $GITHUB_OUTPUT
+                echo "pr_number=$ISSUE_NUMBER" >> $GITHUB_OUTPUT
+                ISSUE_SHA=$(gh pr view "$ISSUE_NUMBER" --repo "$REPO" --json headRefOid --jq '.headRefOid')
+                echo "head_sha=$ISSUE_SHA" >> $GITHUB_OUTPUT
+                echo "Maintainer triggered /overview"
+              else
+                echo "should_run=false" >> $GITHUB_OUTPUT
+                echo "$COMMENT_USER does not have write access; ignoring /overview"
+              fi
+            else
+              echo "should_run=false" >> $GITHUB_OUTPUT
+            fi
+          else
+            echo "should_run=false" >> $GITHUB_OUTPUT
+          fi
+
+  acknowledge:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.should_run == 'true' && github.event_name == 'issue_comment'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Add reaction
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          gh api "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
+            -f content='eyes' || true
+
+  overview:
+    needs: check-trigger
+    if: needs.check-trigger.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Only the renderer is checked out. Read filenames and links via the API;
+      # scientific data, scripts and the expert's solution stay in the task.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Generate overview comment
+        id: render
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.check-trigger.outputs.pr_number }}
+          HEAD: ${{ needs.check-trigger.outputs.head_sha }}
+        run: |
+          python3 .github/scripts/task_overview.py > overview.md
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
+          if [[ -s overview.md && "$current" == "$HEAD" ]]; then echo "current=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Post or update comment
+        if: steps.render.outputs.current == 'true'
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: task-overview
+          path: overview.md
+          number: ${{ needs.check-trigger.outputs.pr_number }}

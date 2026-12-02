@@ -1,15 +1,19 @@
 name: Validate Task (auto)
 
-# 静态检查通过后验证受检提交。CPU 任务自动构建并试跑，专用资源任务转人工配置。
+# 静态检查通过后验证受检提交。Docker 任务按 solver 和 verifier 所需资源选择 CPU 或 GPU runner。
 on:
   workflow_call:
     inputs:
+      head:
+        description: Pinned PR revision for a maintainer-requested run
+        type: string
+        required: false
       task:
         description: Approved task directory at the PR head
         required: true
         type: string
       backend:
-        description: Execution route selected for this task (docker or manual)
+        description: Execution route selected for this task (docker, docker-gpu or manual)
         required: true
         type: string
 
@@ -19,47 +23,54 @@ permissions:
 jobs:
   validation:
     name: Task validation
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.backend == 'docker-gpu' && vars.SCI2ENV_GPU_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
+      RUN_DOCKER: ${{ inputs.backend == 'docker' || (inputs.backend == 'docker-gpu' && vars.SCI2ENV_GPU_RUNNER != '') }}
       TASK: ${{ inputs.task }}
     steps:
       # 任务内容固定到 PR head。检查程序与参考题库来自 base。运行任务的步骤不接收网关密钥。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+          sparse-checkout-cone-mode: false
+          ref: ${{ inputs.head || github.event.pull_request.head.sha }}
           path: pr
-          sparse-checkout: ${{ inputs.task }}
+          sparse-checkout: /${{ inputs.task }}/
           persist-credentials: false
       - name: Resource-specific runner required
-        if: inputs.backend == 'manual'
-        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
+        if: env.RUN_DOCKER != 'true'
+        run: echo "This package requires SCI2ENV_GPU_RUNNER for Docker GPU, or a separately supported backend." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Python
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install uv
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         uses: astral-sh/setup-uv@v6
 
+      - name: Check Docker GPU access
+        if: inputs.backend == 'docker-gpu' && vars.SCI2ENV_GPU_RUNNER != ''
+        run: uv run --no-project --python 3.12 python base/.github/scripts/check_gpu_runner.py "pr/$TASK/task.toml"
+
       - name: Install Harbor
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         run: uv tool install --python 3.12 'harbor==0.27.0'
 
       - name: Install Python dependencies
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         run: uv pip install --system scikit-learn==1.6.1
 
       - name: Similarity check
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         id: similarity
         env:
           TASK_PATH: ${{ inputs.task }}
@@ -75,7 +86,7 @@ jobs:
           fi
 
       - name: Build Docker environment
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         id: docker-build
         env:
           TASK_PATH: ${{ inputs.task }}
@@ -95,7 +106,7 @@ jobs:
           fi
 
       - name: Oracle
-        if: inputs.backend == 'docker'
+        if: env.RUN_DOCKER == 'true'
         run: |
           harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
           jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json

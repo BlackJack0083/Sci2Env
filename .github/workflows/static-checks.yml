@@ -4,6 +4,10 @@ name: Task package static checks
 on:
   workflow_call:
     inputs:
+      head:
+        description: Pinned PR revision for a maintainer-requested run
+        type: string
+        required: false
       task:
         description: Approved task directory at the PR head
         required: true
@@ -23,14 +27,16 @@ jobs:
       # 任务内容固定到 PR head。检查程序与参考题库来自 base。运行任务的步骤不接收网关密钥。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           path: base
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          allow-unsafe-pr-checkout: true
+          sparse-checkout-cone-mode: false
+          ref: ${{ inputs.head || github.event.pull_request.head.sha }}
           path: pr
-          sparse-checkout: ${{ inputs.task }}
+          sparse-checkout: /${{ inputs.task }}/
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
@@ -57,7 +63,7 @@ jobs:
         env:
           TASK_DIRS: ${{ inputs.task }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # The checks run `python3 - <<EOF` heredocs from inside pr/, and a
           # stdin script puts the working directory first on sys.path. Keep it
@@ -73,6 +79,8 @@ jobs:
             "Trial network fetch|check-trial-network-fetch.sh"
             "Pip pinning|check-pip-pinning.sh"
             "Nproc usage|check-nproc.sh"
+            "Verifier shell|check-test-sh-sanity.sh"
+            "Output file references|check-test-file-references.sh"
             "Compose host binds|check-compose-host-binds.sh"
           )
 

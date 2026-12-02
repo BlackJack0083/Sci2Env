@@ -102,6 +102,9 @@ jobs:
           python3 base/.github/scripts/render_validation_comment.py --results-dir results --tasks "$tasks" --manual "$manual" \
             --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --head-sha "$HEAD_SHA" --footer "Task package validation." \
             --out comment.md --conclusions-out conclusions.json
+          if [[ "$MODE" == "manual" ]]; then
+            jq -n --arg t "$task" '{($t):"action_required"}' > conclusions.json
+          fi
           if [[ "$MODE" == "static-failure" ]]; then
             echo '任务包完整性或静态检查失败。具体文件和检查项见本次 Actions 日志。' >> comment.md
           fi
@@ -115,7 +118,7 @@ jobs:
           number: ${{ steps.resolve.outputs.number }}
           path: comment.md
       - name: Post execution check on the tested commit
-        if: steps.render.outputs.current == 'true' && steps.resolve.outputs.mode != 'manual'
+        if: steps.render.outputs.current == 'true'
         run: bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json
 
   reviewers:

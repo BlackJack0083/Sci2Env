@@ -1,0 +1,60 @@
+name: Task fix request
+description: Report a problem with a merged benchmark task
+title: "[TASK FIX] <task-slug>: <short summary>"
+labels: ["task fix"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to report a problem with an already-merged task.
+        If you open a repair PR, link this issue from it.
+  - type: input
+    id: task
+    attributes:
+      label: Task
+      description: Path of the merged task to repair
+      placeholder: tasks/earth-sciences/geography/river-cutoff-catalogue
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: Pick the closest one — use "Other" if none fits.
+      options:
+        - Instruction (ambiguous, wrong, or underspecified)
+        - Verifier / tests (wrong assertions, doesn't match instruction)
+        - Solution / oracle (doesn't solve the task)
+        - Environment / Dockerfile (missing deps, leaks solution or tests)
+        - Flaky / nondeterministic
+        - Cheatable (shortcut lets an agent pass without the intended work)
+        - Dataset / input files
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What's wrong
+      description: >-
+        What actually happens vs. what you expected — or, if it's a design
+        concern rather than a bug, what you'd prefer instead and why.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: >-
+        Actions run link, PR /run or /oracle output, or local repro
+        steps. Optional but strongly encouraged — it's usually the difference
+        between a same-day fix and a back-and-forth.
+    validations:
+      required: false
+  - type: checkboxes
+    id: fix-pr
+    attributes:
+      label: Fixing it
+      options:
+        - label: I can open the fix PR myself
+          required: false

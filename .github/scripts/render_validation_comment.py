@@ -205,9 +205,7 @@ def main() -> int:
             "",
             "### ⏭️ Requires a dedicated runner",
             "",
-            "These tasks request a specific backend or accelerator. "
-            ""
-            "This workflow currently validates CPU Docker tasks.",
+            "Docker GPU tasks need a configured SCI2ENV_GPU_RUNNER. Other backends need their own execution route.",
             "",
         ]
         for m in manual:

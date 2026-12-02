@@ -1,0 +1,76 @@
+name: Label Task PR
+
+# Classify the changed paths as a new task, a repair, or infrastructure.
+# Infra owners receive native review requests here. Repair reviewer selection
+# runs after the same scientific and execution gates as other task PRs.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number to (re)label"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: label-task-pr-${{ inputs.pr_number || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      # Base repo's default branch only — never the PR head.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/scripts/classify_task_pr.py
+            .github/scripts/infra_owners.py
+            .github/reviewer-pool.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Classify and label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+        run: |
+          LABEL=$(python3 .github/scripts/classify_task_pr.py --repo "$REPO" --pr "$PR_NUMBER")
+          CURRENT=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name')
+          if [ -z "$LABEL" ]; then
+            LABEL=$(python3 .github/scripts/classify_task_pr.py --repo "$REPO" --pr "$PR_NUMBER" --infra)
+          fi
+          for tag in "new task" "task fix" "infra"; do
+            if [ "$tag" = "$LABEL" ]; then
+              if ! grep -Fxq "$tag" <<<"$CURRENT"; then
+                gh label view "$tag" --repo "$REPO" >/dev/null 2>&1 || gh label create "$tag" --repo "$REPO" --color c5def5 || gh label view "$tag" --repo "$REPO" >/dev/null
+                gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$tag"
+              fi
+            elif grep -Fxq "$tag" <<<"$CURRENT"; then
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$tag"
+            fi
+          done
+          if [ "$LABEL" = infra ]; then
+            # Exclude the author and preserve an owner's existing review.
+            AUTHOR=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json author --jq '.author.login | ascii_downcase')
+            SEEN=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json reviewRequests,latestReviews \
+              --jq '[(.reviewRequests[].login // empty), (.latestReviews[].author.login)] | map(ascii_downcase) | join(" ")')
+            for OWNER in $(python3 .github/scripts/infra_owners.py); do
+              [ "$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")" = "$AUTHOR" ] && continue
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --add-assignee "$OWNER" \
+                || echo "::warning::Could not assign $OWNER"
+              if ! grep -qiw -- "$OWNER" <<<"$SEEN"; then
+                gh pr edit "$PR_NUMBER" --repo "$REPO" --add-reviewer "$OWNER" \
+                  && echo "Requested infra review from $OWNER" \
+                  || echo "::warning::Could not request review from $OWNER"
+              fi
+            done
+          fi

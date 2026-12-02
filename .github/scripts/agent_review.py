@@ -7,7 +7,8 @@ from pathlib import Path
 import yaml
 
 from pr_review import validated
-from proposal_review import TASK_FILE, api, current_verdict
+from proposal_review import api
+from validation_route import approved_implementation
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,22 +16,22 @@ ROOT = Path(__file__).resolve().parents[2]
 def plan(repo, number, actor, mode, branch):
     endpoint = f"repos/{repo}"
     allowed = api(f"{endpoint}/collaborators/{actor}/permission")["permission"]
-    pr = api(f"{endpoint}/pulls/{number}")
-    if allowed not in {"write", "maintain", "admin"} or pr["state"] != "open" or pr["base"]["ref"] != branch:
+    if allowed not in {"write", "maintain", "admin"}:
         return
-    head = pr["head"]["sha"]
-    record = current_verdict(endpoint, number, head)
-    if record.get("state") != "approved":
+    package = approved_implementation(endpoint, number, branch)
+    if not package:
         return
-    task = record["path"]
-    match = TASK_FILE.fullmatch(task + "/task.toml")
-    if not match or match[1] != task:
-        raise ValueError("Invalid task path")
-    if mode == "run" and not validated(repo, head, task):
-        raise ValueError("Model trials require passing CPU Docker validation on this commit")
-    files = api(f"{endpoint}/contents/{task}?ref={head}")
-    if not any(f["name"] == "task.toml" and f["type"] == "file" for f in files):
-        raise ValueError("The approved proposal has no implementation on this commit")
+    head, task = package["head"], package["task"]
+    runner = "ubuntu-latest"
+    if mode == "run":
+        if package["backend"] == "manual":
+            raise ValueError("This task requires a backend other than Docker")
+        if package["backend"] == "docker-gpu":
+            runner = os.environ.get("GPU_RUNNER")
+            if not runner:
+                raise ValueError("Set the repository variable SCI2ENV_GPU_RUNNER to a Linux NVIDIA runner label")
+        if not validated(repo, head, task):
+            raise ValueError("Run /validate on this PR head before starting model trials")
     config = yaml.safe_load((ROOT / ".github/llm-config.yml").read_text())
     run = config["harbor_run"]
     entries = [config["review"]] if mode == "review" else [e for e in run["agents"] if e.get("run")]
@@ -53,7 +54,7 @@ def plan(repo, number, actor, mode, branch):
     if not entries:
         raise ValueError("No enabled model in .github/llm-config.yml")
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-        for k, v in {"task": task, "head": head, "matrix": json.dumps(entries),
+        for k, v in {"task": task, "head": head, "runner": runner, "backend": package["backend"], "matrix": json.dumps(entries),
                      "attempts": 1 if mode == "review" else run["trials"]}.items():
             print(f"{k}={v}", file=stream)
 

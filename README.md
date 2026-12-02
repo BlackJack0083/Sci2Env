@@ -45,7 +45,7 @@ tasks/earth-sciences/geography/river-cutoff-catalogue/
 | --- | --- | --- |
 | /task-proposal | 按提交读取提案 Markdown，按 TBS rubric 发布科学意见 | 真实网关联调 |
 | /proposal-review | 科学意见发布后分派、人工裁决、意见与送审版本关联、同 PR 返修 | 真实评审名单及现场联调 |
-| /proposal-implement | 同一 PR 静态检查，获批任务包写回后的 CPU Docker 构建及 Harbor Oracle/Nop | 实现 Agent 自动生成并写回任务包 |
+| /proposal-implement | 同一 PR 静态检查，获批任务包写回后的 CPU/GPU Docker 构建及 Harbor Oracle/Nop | 实现 Agent 自动生成并写回任务包 |
 | /pr-review | 当前提交的验证报告、实现 Agent 评审、普通模型试跑、领域和技术并审、终审、验收 Check | 真实名单和模型联调、环境版本登记 |
 
 表格中的名称表示业务阶段。任务包人工验收由验证结果和 GitHub review 事件驱动；实际可输入的命令见下文。提案批准只记录科学提案的裁决。PR 上的独立 execution-checks 显示具体版本的运行验证结果。
@@ -54,7 +54,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 ## 借鉴 Terminal-Bench-Science
 
-上游基线为 [3a89611](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c)。八份原样引入的静态检查见 [ci_checks](ci_checks)，上游许可证见 [LICENSE.tbs](LICENSE.tbs)。项目启用独立 verifier 镜像，此要求在任务实现阶段检查。
+上游基线为 [3a89611](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c)。十份原样引入的静态检查见 [ci_checks](ci_checks)，上游许可证见 [LICENSE.tbs](LICENSE.tbs)。项目启用独立 verifier 镜像，此要求在任务实现阶段检查。
 
 | 上游文件 | Sci2Env 的处理 |
 | --- | --- |
@@ -66,15 +66,15 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
 | `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；Hub 上传待接入 |
 | [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |
-| [static-checks.yml](.github/workflows/static-checks.yml) | 实现写回后，检查必需文件及八项静态规则 |
-| [validate-task-auto.yml](.github/workflows/validate-task-auto.yml)、[validate-task-report.yml](.github/workflows/validate-task-report.yml) | 静态检查通过后执行 CPU Docker 验证。报告工作流在 PR 上更新结果 |
+| [static-checks.yml](.github/workflows/static-checks.yml) | 实现写回后，检查必需文件及十项静态规则 |
+| [validate-task-auto.yml](.github/workflows/validate-task-auto.yml)、[validate-task-report.yml](.github/workflows/validate-task-report.yml) | 静态检查通过后按任务声明执行 CPU/GPU Docker 验证。报告工作流在 PR 上更新结果 |
 | [review.yml](.github/workflows/review.yml)、[run-trials.yml](.github/workflows/run-trials.yml) | 维护者分别用 `/review` 请求 rubric 审查、用 `/run` 请求普通试跑 |
-| [run-oracle.yml](.github/workflows/run-oracle.yml) | 维护者可在 PR 单独评论 `/oracle` 或 `/oracle trials=3`。重放已批准的 CPU 任务的参考解，按受检提交单独发布报告 |
+| [run-oracle.yml](.github/workflows/run-oracle.yml) | 维护者可在 PR 单独评论 `/oracle` 或 `/oracle trials=3`。重放已批准的 CPU/GPU Docker 任务的参考解，按受检提交单独发布报告 |
 | [static-checks-sweep.yml](.github/workflows/static-checks-sweep.yml) | main 的任务或检查规则变更时巡检已合并任务。规则表来自 static-checks.yml。也可从 Actions 手动运行，显式选择 `open_issue=true` 时同步跟踪 issue |
 | `run-cheat-trials.yml` | 上游的对抗试跑入口，Sci2Env 尚未接入 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 
-工作流里可以直接找到 `bash "$SCRIPT_PATH" "$task_dir"`、`harbor check`、`harbor run` 和发布结果的步骤。提案来自同一 PR 的多份 Markdown，同 PR 返修、裁决版本核对和原生 review request 分派沿用本项目的实现。当前模型作业在 CPU Docker 上运行，模型和网关取自可信分支的配置。托管后端、Hub 上传和 hint 注入均未接入。
+工作流里可以直接找到 `bash "$SCRIPT_PATH" "$task_dir"`、`harbor check`、`harbor run` 和发布结果的步骤。提案来自同一 PR 的多份 Markdown，同 PR 返修、裁决版本核对和原生 review request 分派沿用本项目的实现。普通模型试跑使用 CPU 或 GPU Docker runner，模型和网关取自可信分支的配置。托管后端、Hub 上传和 hint 注入均未接入。
 
 运行纯标准库脚本直接使用 `python3`。提案评审、评审人分派及部分静态检查需要 PyYAML，工作流用 `uv sync --locked` 安装一次，再用环境中的 `python3` 执行。Harbor 通过 `uv tool install` 安装，题面查重单独安装 scikit-learn。
 
@@ -82,18 +82,50 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 专家提交材料后，人工评审只更新提案裁决和标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
 
-1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才检查必需文件并执行八项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
-2. CPU Docker 任务在一次性 GitHub runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU、TPU 和其他后端在报告中标为需要专用 runner。
-3. [报告工作流](.github/workflows/validate-task-report.yml) 获取 GitHub 记录的步骤结果，核对 PR 当前提交，更新原 PR 中的验证报告和受检提交的 Check。需要重试同一写回时，用 Actions 的 **Re-run all jobs**。
+1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
+2. Docker 任务在一次性 CPU 或 GPU runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU runner 尚未配置时，报告提示缺少资源。TPU 和显式指定其他后端的任务单独标记。
+3. [报告工作流](.github/workflows/validate-task-report.yml) 获取 GitHub 记录的步骤结果，核对 PR 当前提交，更新原 PR 中的验证报告和受检提交的 Check。需要用默认分支的最新规则复检时，维护者在 PR 评论 `/check`（仅静态检查）或 `/validate`（完整验证）。
 4. 目前可由有权限的人将实现提交推到该 PR 分支。接入实现 Agent 时，可用具有分支写权限的 GitHub App 推送，继续走同一入口。GitHub 对工作流使用内置 `GITHUB_TOKEN` 更新 PR 产生的后续运行要求人工放行。[GitHub 触发规则](https://docs.github.com/en/actions/concepts/security/github_token)
 
 专家的参考解法是提案材料。hint 的来源、内容以及是否用于模型试跑仍待讨论。
+
+### 用 GPU runner 运行 Harbor
+
+任务作者在 `task.toml` 的 `[environment]` 或 `[verifier.environment]` 声明各自的设备。只要其中一端请求 GPU，完整验证、`/oracle` 和 `/run` 都选择 GPU runner。例如以下任务需要一张 A100 解题，verifier 使用 CPU。
+
+```toml
+[environment]
+gpus = 1
+gpu_types = ["A100"]
+```
+
+1. 管理员为仓库提供一次性 Linux NVIDIA Actions runner，每个作业独占一台虚机，作业结束后销毁。可使用 GitHub 托管 GPU runner 或 Lab 的隔离 GPU runner 池。Docker Compose 和 NVIDIA Container Toolkit 必须可用。使用自托管池时，开放 PR 能触发作业，runner 所在网络和工作区需与共享开发机隔离。
+2. 在仓库 **Settings → Secrets and variables → Actions → Variables** 添加 `SCI2ENV_GPU_RUNNER`，值填 GitHub 实际可以调度的 runner 名称或唯一标签。当前实现配置一个 GPU 池。Harbor 的执行后端仍为 `docker`；`.github/llm-config.yml` 中的模型和网关独立配置。
+3. 写回后自动验证，或由维护者评论 `/validate`。GPU 作业首先通过 Docker 内的 `nvidia-smi` 读取可见设备，核对任务要求的数量和可选型号，再构建镜像、运行 Oracle/Nop。缺少路由或设备不匹配不会获得本次验证成功。声明其他后端或 TPU 的任务仍需相应执行服务。
+4. 当前提交通过验证后，维护者评论 `/run` 即可获得启用模型的逐次 reward。同一模型的多次 GPU 试跑串行使用该 runner。单独重放参考解用 `/oracle trials=3`。
+
+### TBS 工作流对应关系
+
+下表与上方已有文件对照表合读，以上游固定版本的 38 个 workflow 为范围。是否投入运行取决于实际 runner、网关和名单配置。
+
+| 上游入口 | Sci2Env 的对应行为 |
+| --- | --- |
+| `auto-label-gpu`、`label-task-pr`、`task-pr-overview` | PR 创建或更新时识别 GPU 和 PR 类型，展示受检版本的材料目录；维护者可以用 `/overview` 刷新。普通框架 PR 可向 `infra_owners` 请求评审，该名单采用 YAML 多行列表。 |
+| `validate-task`、`recheck-static` | `/validate` 重跑整套验证；`/check` 只重跑静态检查。两者复用写回时的工作流，固定同一提交。 |
+| `checks-passed`、`review-labels-trigger`、`review-labels`、`reassign-reviewer` | 通过可信的评审事件同步标签及原生 review request；`/reassign` 复用现有分派入口。 |
+| `task-fix-issue`、`infra-issue-owner`、`task-fix-pr-reviewers` | 修复 issue 回溯原题评审人，基础设施 issue 分给维护者；修复 PR 达到现有验收条件后，在当前池内优先邀请原领域和技术评审。 |
+| `rubric-regression`、`rubric-eval` | 在 Sci2Env 的 `rubric-regression.yml` 中对**提案**样例做离线检查，并支持从默认分支手动开启在线校准。上游针对**任务实现**整套标注任务的批量判读仍待接。 |
+| `verify-trials`、`analyze-trials` | 上游读取完整 trial 产物，分别重新打分、分析过程。现有 `/run` 仅保存 reward 摘要；接入前需为科研产物指定存储、访问范围和保留期。 |
+| `allow-hosted`、`poll-hosted-runs`、`hub-access`、`notify-dashboard` | TBS 的远端作业、Hub 权限与外部看板。接入需选定对应服务、项目账号和回调地址。GPU Docker 试跑独立可用。 |
+| `auto-trials-on-review-request` | 该版 TBS 自身关闭了评审请求自动派发试跑。Sci2Env 用显式 `/run` 启动模型任务。 |
+| `run-cheat-trials`、`fortify-task` | 上游的对抗试跑和自动修改验收逻辑未移植。Sci2Env 已执行 Nop 基线；科学负例需要另有已知预期结果的样例。 |
+| `authorship-check`、`canary`、`lite`、`update-citation`、`update-task-counts` | 分别依赖外部作者检测服务、公开基准污染标记、独立 Lite 数据集、版本 DOI、发布统计目标。接入时需要配置 Sci2Env 自己的服务和发布约定。 |
 
 ### 任务包人工评审和终审
 
 维护者在 [.github/reviewer-pool.yml](.github/reviewer-pool.yml) 配置实际 GitHub 用户名。领域、技术、终审分别需要能接受该仓库 review request 的不同人员，PR 作者会被排除。提案阶段的负责人可以在任务包阶段再次担任领域评审。领域池排除不合适人选后为空时，依次尝试领域后备池和技术池。分派优先选待审任务少的人，只统计开放 PR 当前的个人 review request，每人每条 PR 计一次。相同负载按用户名排序。
 
-1. 提案已批准、PR 处于 Ready 状态、当前 head 的 CPU 包验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。验收只采纳当前提交在最近一次转为 Ready 后收到的原生评审。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
+1. 提案已批准、PR 处于 Ready 状态、当前 head 的任务包执行验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。验收只采纳当前提交在最近一次转为 Ready 后收到的原生评审。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
 2. 两人分别使用 GitHub 原生 **Approve** 或 **Request changes**。标签显示各角色决定和当前等候方。两人批准同一提交后才邀请终审人；终审通过后，`scientific-pr-review` Check 成功。维护者决定合并。若要强制限制合并，在适用的 GitHub ruleset 中要求该 Check；应用到整个仓库前需考虑不走任务验收的基础设施 PR。
 3. 专家在原 PR 返修并写回后，按新提交重新验证和收集批准。撤销审批、换人、迟到的事件或重复运行时，默认分支上的工作流都会从 GitHub 重新读取本提交的原生 review。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login`；单独 `/reassign` 为本提交尚未作出决定的并行角色换人。点名的接替者须在对应池中。
 
@@ -106,7 +138,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 | 命令 | 输入与行为 | 在哪里配置 |
 | --- | --- | --- |
 | [`/review`](.github/workflows/review.yml) | 提案已批准且含任务包配置。Harbor 在独立评审环境中读取任务包，按 rubric 输出逐项 pass、fail 或 not_applicable，并附理由。 | `review.agent`、`review.model`、`review.llm_provider`、可选 `review.kwargs` |
-| [`/run`](.github/workflows/run-trials.yml) | 当前提交已通过 CPU Docker 验证。对每个启用的模型运行配置的次数，回写各次实际 reward。含自定义 Compose 的试跑等待专用 runner。 | `harbor_run.agents[].run`、`harbor_run.trials`；普通试跑使用 TBS 的临时 key proxy，支持 direct 及使用 terminus-2 的 OpenAI 兼容网关 |
+| [`/run`](.github/workflows/run-trials.yml) | 当前提交已通过 CPU/GPU Docker 验证。对每个启用的模型运行配置的次数，回写各次实际 reward。含自定义 Compose 的试跑等待专用 runner。 | `harbor_run.agents[].run`、`harbor_run.trials`；普通试跑使用 TBS 的临时 key proxy，支持 direct 及使用 terminus-2 的 OpenAI 兼容网关 |
 
 配置文件为 [.github/llm-config.yml](.github/llm-config.yml)。将模型名改为账号已开通的部署，并在 GitHub Actions Secrets 中设置对应凭证。例如 direct 的 codex 用 `OPENAI_API_KEY`，claude-code 用 `ANTHROPIC_API_KEY`。实验室、Moonshot 等 Chat Completions 网关可以配置 `agent: terminus-2`、`model: openai/<部署名>` 和对应的 `llm_provider`，代理从该网关的 `base_url` 和 `api_key_secret` 取配置。现有模型条目是配置示例，一次 `/run` 会启动所有标记为 `run: true` 的组合。普通试跑不注入 hint。带提示试跑是否开设、提示如何提供，仍待讨论。
 
@@ -133,7 +165,7 @@ uv sync --locked
 uv run --locked python -m unittest discover -s tests
 ```
 
-[PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。获批提案收到实现写回时，工作流先校验任务包必需文件，再把目录传给八个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
+[PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。获批提案收到实现写回时，工作流先校验任务包必需文件，再把目录传给十个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
 
 ```sh
 bash ci_checks/check-separate-verifier.sh tasks/mathematical-and-physical-sciences/astronomy/orbit

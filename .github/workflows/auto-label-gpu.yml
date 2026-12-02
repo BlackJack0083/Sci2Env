@@ -1,0 +1,53 @@
+name: Auto-label gpu
+
+# Label a PR when a changed task needs GPUs for the solver or verifier.
+# Read the pinned manifest through the API; labeling does not allocate a runner.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+  contents: read
+  issues: write
+
+concurrency:
+  group: gpu-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Detect gpu request and toggle label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABEL: "gpu"
+        run: |
+          set -euo pipefail
+
+          has_gpu=$(python3 .github/scripts/pr_gpu.py "$REPO" "$PR" "$HEAD_SHA")
+
+          has_label=$(gh api "repos/$REPO/issues/$PR/labels" \
+            --jq "[.[].name] | index(\"$LABEL\") != null")
+
+          if [ "$has_gpu" = "true" ] && [ "$has_label" = "false" ]; then
+            echo "Adding label: $LABEL"
+            gh label view "$LABEL" --repo "$REPO" >/dev/null 2>&1 || gh label create "$LABEL" --repo "$REPO" --color 5319e7 || gh label view "$LABEL" --repo "$REPO" >/dev/null
+            gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
+          elif [ "$has_gpu" = "false" ] && [ "$has_label" = "true" ]; then
+            echo "Removing label: $LABEL (no task.toml in PR requests a GPU)"
+            gh pr edit "$PR" --repo "$REPO" --remove-label "$LABEL"
+          else
+            echo "No label change needed (has_gpu=$has_gpu, has_label=$has_label)"
+          fi
