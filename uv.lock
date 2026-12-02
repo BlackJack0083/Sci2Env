@@ -438,6 +438,25 @@ wheels = [
 ]
 
 [[package]]
+name = "openai"
+version = "3.62.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx2", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "httpx2", version = "2.17.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "jiter", version = "0.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "jiter", version = "0.19.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pydantic" },
+    { name = "sniffio" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/09/8a37514fb228f011d1f579ee6b43d80444fefbdd73c2927c9f7393f56fe2/openai-3.62.2.tar.gz", hash = "sha256:5e8e1dcfd6155fb045d6405f7c6f915a261fd23b54c08dcf27932074244e1eac", size = 2419656, upload-time = "2026-12-02T02:36:01.734Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/0f/a81140aca413b216edd62df525b35a876b51e2ecbb4da3cee916f47dcac3/openai-3.62.2-py3-none-any.whl", hash = "sha256:8b8cc1e3f7455c2df34372fa2762d00ea87b86dadfd9799ae32124a3e74b9f2f", size = 2482929, upload-time = "2026-12-02T02:35:59.356Z" },
+]
+
+[[package]]
 name = "opentelemetry-api"
 version = "1.45.3"
 source = { registry = "https://pypi.org/simple" }
@@ -703,6 +722,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "markdown-it-py" },
+    { name = "openai" },
     { name = "pyyaml" },
     { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
@@ -711,6 +731,7 @@ dependencies = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.16.0" },
     { name = "markdown-it-py", specifier = ">=3,<5" },
+    { name = "openai", specifier = ">=3.62.2" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2,<3" },
 ]

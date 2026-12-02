@@ -34,6 +34,14 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGES = 20
 
 
+def _strip_provider_prefix(model: str) -> str:
+    """Drop a leading ``openai/`` / ``anthropic/`` so the bare id reaches the SDK."""
+    for prefix in ("openai/", "anthropic/"):
+        if model.startswith(prefix):
+            return model[len(prefix):]
+    return model
+
+
 def detect_image_media_type(data: bytes) -> str | None:
     """Identify the image format from magic bytes. Returns the Anthropic
     media type or None if not a supported format. Source-of-truth check —
@@ -126,7 +134,7 @@ def download_image(url):
 
 
 def fetch_image_blocks(sources, read_relative):
-    """Build TBS-style inline image inputs in the format expected by Chat Completions."""
+    """Read public or snapshot images and return base64 Anthropic content blocks."""
     blocks = []
     for src in sources[:MAX_IMAGES]:
         try:
@@ -140,8 +148,14 @@ def fetch_image_blocks(sources, read_relative):
             # An unavailable illustration should not suppress the text review. Hide URL queries.
             print(f"Skipping proposal image {src.partition('?')[0]!r}: {error}", file=sys.stderr)
             continue
-        encoded = base64.standard_b64encode(data).decode("ascii")
-        blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encoded}})
+        blocks.append({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": media_type,
+                "data": base64.standard_b64encode(data).decode("ascii"),
+            },
+        })
     if len(sources) > MAX_IMAGES:
         print(f"Only the first {MAX_IMAGES} embedded images were considered.", file=sys.stderr)
     return blocks
@@ -347,7 +361,7 @@ def call_anthropic(system, user, model, config, key):
     auth = {"auth_token": key} if config["provider"] == "portkey" else {"api_key": key}
     with anthropic.Anthropic(base_url=base.geturl(), default_query=dict(parse_qsl(endpoint.query)), **auth) as client:
         message = client.messages.create(
-            model=model.removeprefix("anthropic/"),
+            model=_strip_provider_prefix(model),
             max_tokens=ANTHROPIC_MAX_TOKENS,
             system=system,
             messages=[{"role": "user", "content": user}],
@@ -376,21 +390,51 @@ def _anthropic_blocks_to_openai(user: str | list) -> str | list:
     return out
 
 
-def call_llm(system, text, model):
+def call_openai(system: str, user: str | list, model: str, config, key) -> str:
+    """Call Chat Completions on the selected gateway, including existing lab deployments."""
+    import openai
+
+    content = _anthropic_blocks_to_openai(user)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": content},
+    ]
+    endpoint = urlsplit(config["endpoint"])
+    # A lab deployment may accept anonymous requests or expose a custom full URL.
+    # Preserve that exact HTTP contract when the standard SDK route doesn't apply.
+    if not key or not config["endpoint"].endswith("/chat/completions") or endpoint.query:
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        payload = {"model": model, "messages": messages}
+        request = Request(config["endpoint"], data=json.dumps(payload).encode(), headers=headers)
+        with urlopen(request, timeout=90) as response:
+            return json.load(response)["choices"][0]["message"]["content"]
+
+    base_url = config["endpoint"].removesuffix("/chat/completions")
+    with openai.OpenAI(api_key=key, base_url=base_url, timeout=90) as client:
+        bare = _strip_provider_prefix(model)
+        try:
+            resp = client.chat.completions.create(
+                model=bare, messages=messages, max_completion_tokens=4096,
+            )
+        except (openai.BadRequestError, TypeError):
+            # Older surface / proxy that only knows max_tokens.
+            resp = client.chat.completions.create(
+                model=bare, messages=messages, max_tokens=4096,
+            )
+        return resp.choices[0].message.content or ""
+
+
+def call_llm(system: str, user: str | list, model: str) -> str:
+    """Route both review passes through the protocol and credentials of their gateway."""
     config = review_model(model)
     key = os.getenv(config["api_key_secret"])
     if not key and config["api_key_secret"] == review_model()["api_key_secret"]:
         key = os.getenv("SCI2ENV_REVIEW_API_KEY")
     if config["surface"] == "anthropic":
-        return call_anthropic(system, text, model, config, key)
-    payload = {"model": model, "messages": [
-        {"role": "system", "content": system}, {"role": "user", "content": _anthropic_blocks_to_openai(text)}]}
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    request = Request(config["endpoint"], data=json.dumps(payload).encode(), headers=headers)
-    with urlopen(request, timeout=90) as response:
-        return json.load(response)["choices"][0]["message"]["content"]
+        return call_anthropic(system, user, model, config, key)
+    return call_openai(system, user, model, config, key)
 
 
 def load_rubric(rubric_path: Path) -> str:
@@ -594,6 +638,10 @@ def assess(target, *, model=None, rubric_path=DEFAULT_RUBRIC_FILE, author_fit=Tr
 
     image_urls = proposal_image_urls(documents, prefix)
     image_blocks = fetch_image_blocks(image_urls, read_relative) if image_urls else []
+    if isinstance(target, Path):
+        print(f"Reviewing: {target}", file=sys.stderr)
+    print(f"Using model: {model}", file=sys.stderr)
+    print(f"Rubric: {rubric_path}", file=sys.stderr)
     if image_urls:
         print(f"Images: found {len(image_urls)}, attached {len(image_blocks)}", file=sys.stderr)
     user_content: str | list = (

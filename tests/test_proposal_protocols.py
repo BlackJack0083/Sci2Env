@@ -35,7 +35,11 @@ class ProposalProtocolsTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append((self.path, self.headers, body))
-                if self.path.endswith("/messages"):
+                status = 200
+                if body["model"] == "gpt-test" and "max_completion_tokens" in body:
+                    status = 400
+                    result = {"error": {"message": "Unknown parameter max_completion_tokens"}}
+                elif self.path.endswith("/messages"):
                     result = {"type": "message", "id": "msg_test", "role": "assistant", "model": body["model"],
                               "content": [{"type": "thinking", "thinking": "internal", "signature": "sig"},
                                           {"type": "text", "text": "Decision: Accept"}],
@@ -44,7 +48,7 @@ class ProposalProtocolsTest(unittest.TestCase):
                 else:
                     result = {"choices": [{"message": {"content": "Decision: Accept"}}]}
                 data = json.dumps(result).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -64,9 +68,13 @@ class ProposalProtocolsTest(unittest.TestCase):
                 rubric = root / "rubric.md"
                 rubric.write_text("Review rubric")
                 for model, path in [("anthropic/claude-test", "/gateway/v1/messages"),
-                                    ("ecnu-max", "/open/api/v1/chat/completions")]:
+                                    ("ecnu-max", "/open/api/v1/chat/completions"),
+                                    ("openai/gpt-test", "/v1/chat/completions"),
+                                    ("lab-model", "/custom?slot=a&slot=b")]:
                     url = f"http://127.0.0.1:{server.server_port}{path}"
                     env = {"SCI2ENV_MODEL_URL": url, "SCI2ENV_MODEL_KEY": "test-only", "NO_PROXY": "*"}
+                    if model == "lab-model":
+                        del env["SCI2ENV_MODEL_KEY"]
                     with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", [
                             "rubric_review.py", "-m", model, "-r", str(rubric), str(proposal)]), redirect_stdout(StringIO()) as out:
                         rubric_review.main()
@@ -75,7 +83,7 @@ class ProposalProtocolsTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
-        (path, headers, body), (chat_path, chat_headers, chat) = calls
+        (path, headers, body), (chat_path, chat_headers, chat), modern, legacy, custom = calls
         self.assertEqual(path, "/gateway/v1/messages")
         self.assertEqual(headers["Authorization"], "Bearer test-only")
         self.assertTrue(headers["anthropic-version"])
@@ -88,3 +96,10 @@ class ProposalProtocolsTest(unittest.TestCase):
         self.assertEqual(chat_headers["Authorization"], "Bearer test-only")
         self.assertEqual(chat["messages"][0], {"role": "system", "content": "Review rubric"})
         self.assertEqual(chat["messages"][1]["content"][0]["image_url"]["url"], "data:image/png;base64," + source["data"])
+        self.assertEqual(chat["max_completion_tokens"], 4096)
+        self.assertEqual(modern[2]["model"], "gpt-test")
+        self.assertEqual(modern[2]["max_completion_tokens"], 4096)
+        self.assertEqual(legacy[2]["max_tokens"], 4096)
+        self.assertNotIn("max_completion_tokens", legacy[2])
+        self.assertEqual(custom[0], "/custom?slot=a&slot=b")
+        self.assertIsNone(custom[1]["Authorization"])
