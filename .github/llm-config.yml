@@ -8,15 +8,19 @@
 
 # ── 模型网关 ──
 # llm_provider 的值对应下列网关名称。base_url 填 API 根地址，提案审核会追加
-# /chat/completions。api_key_secret 填密钥名称，surfaces 列出该网关支持的接口：
+# /chat/completions 或 /v1/messages。api_key_secret 填密钥名称，surfaces 列出该网关支持的接口：
 # openai 表示 Chat Completions，anthropic 表示 Messages，responses 表示 Responses。
-# 当前提案审核使用 openai 接口。
+# 提案直连时 Claude 使用 Anthropic Messages，GPT 使用 OpenAI Chat Completions。
 gateways:
   lab:
     base_url: ""  # 例如 https://gateway.example.org/v1
     api_key_secret: SCI2ENV_MODEL_KEY
     surfaces: [openai]
-  direct:  # 提案审核选择 direct 时，直接调用 OpenAI 的 Chat Completions 接口。
+  anthropic:
+    base_url: https://api.anthropic.com
+    api_key_secret: ANTHROPIC_API_KEY
+    surfaces: [anthropic]
+  direct:  # direct 的 Claude 模型使用上面的 anthropic 条目。
     base_url: https://api.openai.com/v1
     api_key_secret: OPENAI_API_KEY
     surfaces: [openai]

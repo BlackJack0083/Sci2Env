@@ -52,7 +52,7 @@ class ProposalImagesTest(unittest.TestCase):
         with patch("rubric_review.download_image", return_value=PNG) as get, patch(
                 "rubric_review.urlopen", side_effect=responses) as service, patch(
                 "rubric_review.review_model", return_value={"model": "test", "endpoint": "https://test.invalid/v1",
-                                                           "api_key_secret": "TEST_KEY"}):
+                                                           "surface": "openai", "api_key_secret": "TEST_KEY"}):
             with patch.object(sys, "argv", ["rubric_review.py", "--model", "test", "--author-fit", str(target)]), patch(
                     "sys.stdout", new_callable=StringIO) as output:
                 main()
@@ -81,7 +81,7 @@ class ProposalImagesTest(unittest.TestCase):
             model.assert_called_once()
             system, user, model_name = model.call_args.args
             self.assertEqual((system, model_name), ("Test rubric", "test"))
-            self.assertEqual(user[0]["type"], "image_url")
+            self.assertEqual(user[0]["type"], "image")
             self.assertNotIn("Expert A", user[-1]["text"])
             self.assertIsNone(json.loads(output.getvalue())["author_fit"])
 

@@ -15,7 +15,7 @@ import re
 import socket
 import ssl
 import sys
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 import yaml
@@ -29,6 +29,7 @@ DEFAULT_AUTHOR_FIT_RUBRIC = ROOT / "rubrics/author-fit.md"
 DECISIONS = {"Strong Accept", "Accept", "Uncertain", "Reject", "Strong Reject"}
 
 
+ANTHROPIC_MAX_TOKENS = 16000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGES = 20
 
@@ -140,30 +141,40 @@ def fetch_image_blocks(sources, read_relative):
             print(f"Skipping proposal image {src.partition('?')[0]!r}: {error}", file=sys.stderr)
             continue
         encoded = base64.standard_b64encode(data).decode("ascii")
-        blocks.append({"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{encoded}"}})
+        blocks.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encoded}})
     if len(sources) > MAX_IMAGES:
         print(f"Only the first {MAX_IMAGES} embedded images were considered.", file=sys.stderr)
     return blocks
 
 
-def review_model():
-    """Resolve repository settings and existing deployment overrides."""
+def review_model(model=None):
+    """Resolve model, wire protocol, endpoint and credential together for each review pass."""
+    model = model or os.getenv("SCI2ENV_MODEL") or LLM_CONFIG["model"]
     provider = LLM_CONFIG.get("llm_provider", "lab")
-    # An existing full endpoint override belongs to the legacy Sci2Env key.
+    claude = model.lower().startswith(("claude-", "anthropic/"))
     endpoint = os.getenv("SCI2ENV_MODEL_URL") or (LLM_CONFIG.get("endpoint") if provider == "lab" else "")
-    secret = "SCI2ENV_MODEL_KEY"
-    if not endpoint:
+    if endpoint:
+        # A full endpoint override fixes the protocol even if the model has a gateway alias.
+        surface = "anthropic" if urlsplit(endpoint).path.rstrip("/").endswith("/v1/messages") else "openai"
+        secret = "SCI2ENV_MODEL_KEY"
+        provider = "override"
+    else:
+        if provider == "direct" and claude:
+            provider = "anthropic"
         gateway = CONFIG["gateways"][provider]
-        if "openai" not in gateway["surfaces"]:
-            raise ValueError(f"{provider} does not support Chat Completions")
+        surfaces = gateway["surfaces"]
+        surface = "anthropic" if "anthropic" in surfaces and (claude or "openai" not in surfaces) else "openai"
+        if surface not in surfaces:
+            raise ValueError(f"{provider} does not support {surface} proposal review")
         base = gateway["base_url"].rstrip("/")
         if base:
-            if not urlsplit(base).path:
-                base += "/v1"
-            endpoint = base + "/chat/completions"
+            if surface == "anthropic":
+                endpoint = base.removesuffix("/v1") + "/v1/messages"
+            else:
+                endpoint = (base if urlsplit(base).path else base + "/v1") + "/chat/completions"
         secret = gateway["api_key_secret"]
     return {
-        "model": os.getenv("SCI2ENV_MODEL") or LLM_CONFIG["model"],
+        "model": model, "surface": surface, "provider": provider,
         "endpoint": endpoint or "",
         "model_revision": os.getenv("SCI2ENV_MODEL_REVISION") or LLM_CONFIG.get("model_revision", ""),
         "api_key_secret": secret,
@@ -313,12 +324,69 @@ def _extract_labeled_line(review_text: str, label: str) -> str | None:
     return None
 
 
+def _anthropic_text(message) -> str:
+    """Return the first text block, or raise with the stop reason if there is none."""
+    for block in message.content:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    raise RuntimeError(
+        f"Anthropic response had no text block (stop_reason={message.stop_reason!r}, "
+        f"stop_details={getattr(message, 'stop_details', None)!r}, "
+        f"blocks={[getattr(b, 'type', None) for b in message.content]})"
+    )
+
+
+def call_anthropic(system, user, model, config, key):
+    """Use the native Messages API for both scientific review and author-fit."""
+    import anthropic
+
+    if not key:
+        raise ValueError(f"Missing proposal-review credential: {config['api_key_secret']}")
+    endpoint = urlsplit(config["endpoint"])
+    base = endpoint._replace(path=endpoint.path.rstrip("/").removesuffix("/v1/messages"), query="", fragment="")
+    auth = {"auth_token": key} if config["provider"] == "portkey" else {"api_key": key}
+    with anthropic.Anthropic(base_url=base.geturl(), default_query=dict(parse_qsl(endpoint.query)), **auth) as client:
+        message = client.messages.create(
+            model=model.removeprefix("anthropic/"),
+            max_tokens=ANTHROPIC_MAX_TOKENS,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+    return _anthropic_text(message)
+
+
+def _anthropic_blocks_to_openai(user: str | list) -> str | list:
+    """Translate our Anthropic-shaped content blocks to OpenAI chat format.
+
+    Text blocks are identical; image blocks differ: Anthropic uses
+    ``{"type": "image", "source": {base64...}}`` while OpenAI wants
+    ``{"type": "image_url", "image_url": {"url": "data:<mt>;base64,<data>"}}``.
+    """
+    if isinstance(user, str):
+        return user
+    out: list[dict] = []
+    for block in user:
+        if block.get("type") == "image" and isinstance(block.get("source"), dict):
+            src = block["source"]
+            if src.get("type") == "base64":
+                url = f"data:{src['media_type']};base64,{src['data']}"
+                out.append({"type": "image_url", "image_url": {"url": url}})
+                continue
+        out.append(block)  # text (and anything already OpenAI-shaped)
+    return out
+
+
 def call_llm(system, text, model):
-    config = review_model()
+    config = review_model(model)
+    key = os.getenv(config["api_key_secret"])
+    if not key and config["api_key_secret"] == review_model()["api_key_secret"]:
+        key = os.getenv("SCI2ENV_REVIEW_API_KEY")
+    if config["surface"] == "anthropic":
+        return call_anthropic(system, text, model, config, key)
     payload = {"model": model, "messages": [
-        {"role": "system", "content": system}, {"role": "user", "content": text}]}
+        {"role": "system", "content": system}, {"role": "user", "content": _anthropic_blocks_to_openai(text)}]}
     headers = {"Content-Type": "application/json"}
-    if key := os.getenv("SCI2ENV_REVIEW_API_KEY", os.getenv(config["api_key_secret"], "")):
+    if key:
         headers["Authorization"] = f"Bearer {key}"
     request = Request(config["endpoint"], data=json.dumps(payload).encode(), headers=headers)
     with urlopen(request, timeout=90) as response:
@@ -604,7 +672,7 @@ def main():
     parser.add_argument(
         "--model", "-m",
         default=os.environ.get("RUBRIC_MODEL") or review_model()["model"],
-        help="Model on the configured Chat Completions gateway",
+        help="Model for the configured Anthropic Messages or Chat Completions endpoint",
     )
     parser.add_argument(
         "--rubric", "-r",
