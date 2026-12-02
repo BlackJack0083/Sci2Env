@@ -145,7 +145,7 @@ def same_materials(repo, record, head, task):
 def active_pr(event, repo, number, head):
     """Return the PR while it is open for proposals at the selected revision."""
     pr = api(f"{repo}/pulls/{number}")
-    if (pr["state"] == "open" and pr["draft"] and pr["head"]["sha"] == head
+    if (pr["state"] == "open" and pr["head"]["sha"] == head
             and pr["base"]["ref"] == event["repository"]["default_branch"]):
         return pr
     return None
@@ -171,7 +171,7 @@ def prepare(event, repo, number, head):
     pr = active_pr(event, repo, number, head)
     if not pr:
         return {}
-    if "pull_request" in event and (event.get("action") not in {"opened", "reopened", "converted_to_draft", "synchronize"}
+    if "pull_request" in event and (event.get("action") not in {"opened", "reopened", "converted_to_draft", "ready_for_review", "synchronize"}
                                     or event["pull_request"]["head"]["sha"] != head):
         return {}
     task, log, cycle, message = read_round(repo, number)
@@ -274,7 +274,7 @@ def sync_proposal_request(repo, number, pr):
             submissions.append((comment, record))
 
     pending = None
-    if (pr["draft"] and latest and latest["state"] == "submitted"
+    if (latest and latest["state"] == "submitted"
             and same_materials(repo, latest, pr["head"]["sha"], latest["path"])):
         pending = latest
     requested = {user["login"].lower() for user in pr["requested_reviewers"]}

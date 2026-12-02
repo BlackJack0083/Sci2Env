@@ -1,7 +1,7 @@
 name: Proposal review
 
 # 对同一 PR 的每版提案做科学评审。已有意见可以复用；材料变化后保留旧记录并重新送审。
-# 进入任务包评审阶段时，仅同步现有标签和评审请求。
+# 是否需要重审由提案材料和已登记的轮次决定。普通 PR 和草稿 PR 使用同一入口。
 on:
   pull_request_target:
     types: [opened, reopened, converted_to_draft, ready_for_review, synchronize]
@@ -24,7 +24,6 @@ jobs:
     permissions:
       pull-requests: read
     outputs:
-      route: ${{ steps.resolve.outputs.route }}
       number: ${{ steps.resolve.outputs.number }}
       head: ${{ steps.resolve.outputs.head }}
     steps:
@@ -47,19 +46,14 @@ jobs:
             echo "PR no longer meets the review conditions at this revision."
             exit 0
           fi
-          route=review
-          if ! jq -e '.draft' <<< "$pr" >/dev/null; then
-            route=labels
-          fi
           {
-            echo "route=$route"
             echo "number=$NUMBER"
             jq -r '"head=" + .head.sha' <<< "$pr"
           } >> "$GITHUB_OUTPUT"
 
   review:
     needs: check-trigger
-    if: needs.check-trigger.outputs.route != ''
+    if: needs.check-trigger.outputs.number != ''
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -87,7 +81,6 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Resolve proposal and review round
         id: round
-        if: needs.check-trigger.outputs.route == 'review'
         env:
           GH_TOKEN: ${{ github.token }}
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
@@ -134,7 +127,7 @@ jobs:
         run: python3 .github/scripts/proposal_review.py publish
 
       - name: Sync proposal labels and review request
-        if: "!cancelled() && (needs.check-trigger.outputs.route == 'labels' || steps.round.outcome == 'success')"
+        if: "!cancelled() && steps.round.outcome == 'success'"
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/proposal_review.py labels

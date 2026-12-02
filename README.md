@@ -4,7 +4,7 @@ Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务�
 
 ## 提案如何评审
 
-1. 提案工作流在 PR 的草稿阶段响应创建、推送和重开事件。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（例如参考方法、评分说明）。正文中的链接作为文本保留。
+1. 面向默认分支的新任务 PR 创建后自动进入提案评审。普通 PR 和草稿 PR 都支持，后续推送、重开或切换 Ready 状态时按已有记录判断是否需要重审。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（包括环境要求、参考方法、评分说明）。正文中的链接作为文本保留。
 2. 模型按 [TBS 提案 rubric](rubrics/task-proposal.md) 给出五档科学意见。若提案含有 `## Author Information`，科学评审会移除该章节，并使用 [作者匹配 rubric](rubrics/author-fit.md) 单独给出参考意见。
 3. 工作流在 PR 留下本轮模型意见并通过 GitHub 的 Reviewers 向一名独立领域评审人发出原生 review request。五档意见均交给人工裁决。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
 4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；模型部署或审核标准变更后重新评审。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
@@ -93,7 +93,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 维护者在 [.github/reviewer-pool.yml](.github/reviewer-pool.yml) 配置实际 GitHub 用户名。领域、技术、终审分别需要能接受该仓库 review request 的不同人员，PR 作者会被排除。提案阶段的负责人可以在任务包阶段再次担任领域评审。领域池排除不合适人选后为空时，依次尝试领域后备池和技术池。分派优先选待审任务少的人，只统计开放 PR 当前的个人 review request，每人每条 PR 计一次。相同负载按用户名排序。
 
-1. 提案已批准、PR 转为 Ready、当前 head 的 CPU 包验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。验收只采纳当前提交在最近一次转为 Ready 后收到的原生评审。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
+1. 提案已批准、PR 处于 Ready 状态、当前 head 的 CPU 包验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。验收只采纳当前提交在最近一次转为 Ready 后收到的原生评审。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
 2. 两人分别使用 GitHub 原生 **Approve** 或 **Request changes**。标签显示各角色决定和当前等候方。两人批准同一提交后才邀请终审人；终审通过后，`scientific-pr-review` Check 成功。维护者决定合并。若要强制限制合并，在适用的 GitHub ruleset 中要求该 Check；应用到整个仓库前需考虑不走任务验收的基础设施 PR。
 3. 专家在原 PR 返修并写回后，按新提交重新验证和收集批准。撤销审批、换人、迟到的事件或重复运行时，默认分支上的工作流都会从 GitHub 重新读取本提交的原生 review。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login`；单独 `/reassign` 为本提交尚未作出决定的并行角色换人。点名的接替者须在对应池中。
 

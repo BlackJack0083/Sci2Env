@@ -26,7 +26,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
         self.requests = set()
-        self.draft = True
+        self.draft = False
         self.labels = {"science"}
         self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌"}
         self.clock = 0
@@ -79,12 +79,15 @@ class ProposalEventsTest(unittest.TestCase):
         if url.endswith("/git/trees/3?recursive=1"):
             return {"truncated": False, "tree": [
                 {"path": "instruction.md", "mode": "100644", "sha": self.blob},
+                {"path": "environment/env_requirements.md", "mode": "100644", "sha": "requirements"},
+                {"path": "tests/verification.md", "mode": "100644", "sha": "scoring"},
                 {"path": "solution/solution.md", "mode": "100644", "sha": "notes"},
                 {"path": "tools/smoke.sh", "mode": "100755", "sha": "tool"},
                 {"path": "instruction.docx", "mode": "100644", "sha": "word"},
                 {"path": "data/linked.md", "mode": "120000", "sha": "link"}]}
-        if url.endswith("/git/blobs/" + self.blob) or url.endswith("/git/blobs/notes"):
-            text = self.text if url.endswith(self.blob) else "复现步骤"
+        if "/git/blobs/" in url:
+            text = {self.blob: self.text, "notes": "复现步骤", "requirements": "Python 3.12",
+                    "scoring": "允许误差 1%"}[url.rsplit("/", 1)[1]]
             return {"content": base64.b64encode(text.encode()).decode()}
         if url.endswith("/labels?per_page=100"):
             return [[{"name": name} for name in self.repo_labels]]
@@ -135,6 +138,10 @@ class ProposalEventsTest(unittest.TestCase):
                 self.head = "f" * 40
             publish(event, repo, 1, head, plan, result)
 
+    def expected_markdown(self):
+        return (self.text + "\n\n## environment/env_requirements.md\n\nPython 3.12"
+                "\n\n## solution/solution.md\n\n复现步骤\n\n## tests/verification.md\n\n允许误差 1%")
+
     def states(self):
         return [r["state"] for r in records(self.comments)]
 
@@ -160,7 +167,7 @@ class ProposalEventsTest(unittest.TestCase):
             step("prepare")
             self.assertEqual(output.read_text(), "review=true\n")
             step("materials")
-            self.assertEqual((root / "proposal.md").read_text(), self.text + "\n\n## solution/solution.md\n\n复现步骤")
+            self.assertEqual((root / "proposal.md").read_text(), self.expected_markdown())
             (root / "proposal-result.json").write_text(json.dumps({"decision": "Accept", "review": "Good"}))
             step("publish")
             step("labels")
@@ -253,16 +260,22 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertEqual(self.requests, {"scientist"})
         self.assertEqual(self.states().count("submitted"), 1)
 
-    def test_ready_handoff_releases_only_the_proposal_invitation_once(self):
+    def test_ready_transition_keeps_pending_proposal_and_accepts_the_assignees_command(self):
+        self.draft = True
         self.event("opened")
         self.sync()
         self.requests.add("manual")
         self.draft = False
-        self.sync()
-        self.assertEqual(self.requests, {"manual"})
-        self.requests.add("scientist")
+        self.event("ready_for_review")
+        self.requests.discard("scientist")  # A native review can clear this request.
         self.sync()
         self.assertEqual(self.requests, {"scientist", "manual"})
+        self.assertEqual(self.states().count("submitted"), 1)
+        self.model.assert_called_once()
+        self.event("created", "scientist", command=f"/approve {self.head}\nChecked.")
+        self.sync()
+        self.assertEqual(self.states()[-1], "approved")
+        self.assertEqual(self.requests, {"manual"})
 
     def test_legacy_pending_assignment_and_decline(self):
         self.event("opened")
@@ -277,7 +290,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("opened")
         self.event("synchronize")
         self.assertEqual(self.states(), ["registered", "feedback", "submitted"])
-        self.model.assert_called_once_with(self.text + "\n\n## solution/solution.md\n\n复现步骤")
+        self.model.assert_called_once_with(self.expected_markdown())
         self.sync()
         self.assertEqual(self.requests, {"scientist"})
 
