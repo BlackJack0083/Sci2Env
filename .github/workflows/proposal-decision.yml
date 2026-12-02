@@ -1,0 +1,79 @@
+name: Proposal decision
+
+# 领域评审人在送审通知指定的 PR 下给出裁决。首行是命令和版本，下一行是理由。
+# /approve 通过当前提案；/revise 要求专家修改后重审；/decline 记录拒绝。
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  decide:
+    if: >-
+      github.event.issue.pull_request &&
+      (startsWith(github.event.comment.body, '/approve ') ||
+       startsWith(github.event.comment.body, '/revise ') ||
+       startsWith(github.event.comment.body, '/decline '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    # 与自动评审共用按 PR 排队的队列。返修提交和裁决同时到达时，串行核对送审记录。
+    concurrency:
+      group: scientific-pr-review-${{ github.event.issue.number }}
+      queue: max
+    env:
+      PR_NUMBER: ${{ github.event.issue.number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resolve proposal PR
+        id: pr
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
+            jq -r --arg branch "$DEFAULT_BRANCH" 'select(.state == "open" and .draft and .base.ref == $branch) | "head=" + .head.sha' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.pr.outputs.head != ''
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        if: steps.pr.outputs.head != ''
+      - name: Install project dependencies
+        if: steps.pr.outputs.head != ''
+        run: |
+          uv sync --locked --python 3.12
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+
+      # 核对已分派的评审人、材料和轮次，再发布裁决。配置变量用来核对送审时的模型版本。
+      - name: Validate reviewer and post decision
+        id: decision
+        if: steps.pr.outputs.head != ''
+        env:
+          REVIEW_HEAD: ${{ steps.pr.outputs.head }}
+          SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
+          SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+        run: python3 .github/scripts/proposal_review.py decision
+
+      - name: Sync verdict label and release review request
+        if: steps.pr.outputs.head != ''
+        env:
+          REVIEW_HEAD: ${{ steps.pr.outputs.head }}
+        run: python3 .github/scripts/proposal_review.py labels
+
+      - name: Acknowledge the reviewer's command
+        if: steps.decision.outputs.verdict != ''
+        continue-on-error: true
+        env:
+          COMMENT_ID: ${{ github.event.comment.id }}
+          REACTION: ${{ steps.decision.outputs.verdict == 'approved' && 'rocket' || 'eyes' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" -f content="$REACTION" > /dev/null

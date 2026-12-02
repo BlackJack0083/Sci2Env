@@ -7,7 +7,7 @@ Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务�
 1. 提案工作流在 PR 的草稿阶段响应创建、推送和重开事件。它按事件锁定的提交读取非空的 `instruction.md`，并附上同一任务目录下的其余 Markdown（例如参考方法、评分说明）。正文中的链接作为文本保留。
 2. 模型按 [TBS 提案 rubric](rubrics/task-proposal.md) 给出五档科学意见。若提案含有 `## Author Information`，科学评审会移除该章节，并使用 [作者匹配 rubric](rubrics/author-fit.md) 单独给出参考意见。
 3. 工作流在 PR 留下本轮模型意见并通过 GitHub 的 Reviewers 向一名独立领域评审人发出原生 review request。五档意见均交给人工裁决。评审人在评论首行回复送审通知中的 `/approve`、`/revise` 或 `/decline` 命令，下一行写明理由。
-4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；模型部署或审核标准变更后重新评审。维护者可以从 **Proposal and human review → Run workflow** 重试失败的审核。
+4. 专家在同一 PR 修改提案 Markdown 后进入新一轮。旧版本的审批命令无法批准改过的正文。重复事件、仅修改二进制附件或任务外文件时复用当前评审；模型部署或审核标准变更后重新评审。维护者可以从 **Proposal review → Run workflow** 重试失败的审核。
 
 PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后显示 `proposal-approved ✅`，拒绝后显示 `proposal-declined ❌`。工作流首次使用时创建相应的仓库标签。返修或修改已评审的 Markdown 后清除旧标签，只改构建文件可沿用原裁决。PR 评论保留每轮的提交版本、理由和评审记录。三个裁决命令都会撤下本轮提案请求；返修重新送审时再发起请求。若仅提交 GitHub 原生 review，系统会恢复仍待裁决的提案请求。
 
@@ -50,7 +50,7 @@ tasks/earth-sciences/geography/river-cutoff-catalogue/
 
 表格中的名称表示业务阶段。任务包人工验收由验证结果和 GitHub review 事件驱动；实际可输入的命令见下文。提案批准只记录科学提案的裁决。PR 上的独立 execution-checks 显示具体版本的运行验证结果。
 
-PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 [提案审核 workflow](.github/workflows/proposal-review.yml) 调用。任务包的 Shell 静态检查位于 [`ci_checks/`](ci_checks)，供研究人员手动校准审核 Agent 的工具位于 [`tools/`](tools)。
+PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[提案科学评审](.github/workflows/proposal-review.yml)和[人工裁决](.github/workflows/proposal-decision.yml)等工作流调用。任务包的 Shell 静态检查位于 [`ci_checks/`](ci_checks)，供研究人员手动校准审核 Agent 的工具位于 [`tools/`](tools)。
 
 ## 借鉴 Terminal-Bench-Science
 
@@ -61,7 +61,8 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `ci_checks/check-separate-verifier.sh` | 原样使用，检查单独的 verifier 配置、镜像和产物路径 |
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/author-fit.md` | 提案审核沿用上游 task-proposal.md 和 author-fit.md。实现评审属于后续验收 |
-| `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
+| `proposal-review.yml` | [proposal-review.yml](.github/workflows/proposal-review.yml) 监听 PR 更新或手动重试。合并本轮 Markdown，运行 rubric，发布科学意见并分派一名领域评审人 |
+| `approve-proposal.yml`、`decline-proposal.yml` | [proposal-decision.yml](.github/workflows/proposal-decision.yml) 监听 PR 评论中的 `/approve`、`/revise`、`/decline`，核对评审人、版本和理由，记录裁决并回收本轮 review request。专家在同一 PR 返修 |
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
 | `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；Hub 上传待接入 |
 | [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |

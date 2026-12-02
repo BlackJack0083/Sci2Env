@@ -15,7 +15,7 @@ import yaml
 from pick_reviewer import candidates as role_candidates, least_loaded
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci_checks"))
-from rubric_review import assess, judge_identity, review_model
+from rubric_review import judge_identity, review_model
 
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
@@ -79,20 +79,21 @@ def decision_ref(record):
     return record["head"] if number == 1 else f"{record['head']} r{number}"
 
 
-def decide(endpoint, event, record, path, author, eligible, emit):
+def decide(endpoint, event, record, path, author, eligible):
     lines = event["comment"]["body"].strip().splitlines()
     command, *args = lines[0].split()
     if command not in VERDICTS:
         return
     actor = event["comment"]["user"]["login"].lower()
     if record.get("state") != "submitted" or actor != record["reviewer"] or actor == author or actor not in eligible:
-        return emit(endpoint, "当前没有分配给你的待审提案。")
+        return post(endpoint, "当前没有分配给你的待审提案。")
     if args != decision_ref(record).split() or record["path"] != path:
-        return emit(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请使用新版本的自动送审记录。")
+        return post(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请使用新版本的自动送审记录。")
     if not "\n".join(lines[1:]).strip():
-        return emit(endpoint, "请在命令下一行写明人工评审理由。")
+        return post(endpoint, "请在命令下一行写明人工评审理由。")
     result = {**record, "state": VERDICTS[command], "source_comment": event["comment"]["id"]}
-    emit(endpoint, f"提案 `{record['path']}`（`{record['head']}`）的裁决为 **{result['state']}**。", result)
+    post(endpoint, f"提案 `{record['path']}`（`{record['head']}`）的裁决为 **{result['state']}**。", result)
+    return result["state"]
 
 
 def proposal_markdown(repo, head, task):
@@ -141,130 +142,120 @@ def same_materials(repo, record, head, task):
     return True
 
 
-def self_check(endpoint, revision, seen, allow_model, repo, emit):
-    """Post the TBS scientific assessment once for this review round."""
-    if "feedback" in seen:
-        return True
-    head = revision["head"]
-    config = review_model()
-    if not allow_model or not config["endpoint"] or not config["model"]:
-        if "pending-model" not in seen:
-            emit(endpoint, "模型未获授权或配置不全，请维护者检查后重跑。",
-                 {**revision, "state": "pending-model"})
-        return False
-    try:
-        text = proposal_markdown(repo, head, revision["path"])
-        if not text:
-            emit(endpoint, "请在任务目录提交非空的 instruction.md。")
-            return False
-        result = assess(text)
-    except (KeyError, IndexError, TypeError, OSError, ValueError, subprocess.CalledProcessError) as error:
-        if "feedback-error" not in seen:
-            emit(endpoint, f"`{head}` 的文本评审未完成，请维护者查看工作流日志后重试。",
-                 {**revision, "state": "feedback-error"})
-        raise RuntimeError("Scientific review unavailable") from error
-    answer = result["review"]
-    if result.get("author_fit_review"):
-        answer += "\n\n" + result["author_fit_review"]
-    body = "\n".join("    " + line for line in answer.splitlines())
-    emit(endpoint, f"`{head}` · **{result['decision']}**\n\n{body}", {**revision, "state": "feedback"})
-    return True
-
-
-def process(event, repo, emit=post, pinned_head=None):
-    comment_event = "comment" in event
-    manual = "inputs" in event and not comment_event and "pull_request" not in event
-    if manual:
-        number = int(event["inputs"]["pr_number"])
-    else:
-        trigger = event["issue"] if comment_event else event["pull_request"]
-        number = trigger["number"]
+def active_pr(event, repo, number, head):
+    """Return the PR while it is open for proposals at the selected revision."""
     pr = api(f"{repo}/pulls/{number}")
-    head = pr["head"]["sha"]
-    if not pr["draft"] or pr["state"] != "open" or pr["base"]["ref"] != event["repository"]["default_branch"]:
-        return
-    if pinned_head and head != pinned_head:
-        return
-    author = pr["user"]["login"].lower()
-    if not (comment_event or manual) and (
-            event["action"] not in {"opened", "reopened", "converted_to_draft", "synchronize"}
-            or head != trigger["head"]["sha"]):
-        return
-    endpoint = f"{repo}/issues/{number}/comments"
+    if (pr["state"] == "open" and pr["draft"] and pr["head"]["sha"] == head
+            and pr["base"]["ref"] == event["repository"]["default_branch"]):
+        return pr
+    return None
+
+
+def read_round(repo, number):
+    """Find the task and history since its most recent registration."""
     changes = items(f"{repo}/pulls/{number}/files")
     tasks = {match[1] for f in changes if (match := TASK_FILE.fullmatch(f["filename"]))}
     if len(tasks) != 1:
-        if tasks:
-            emit(endpoint, "每条提案 PR 请提交一个任务的材料。")
-        return
-    task = tasks.pop()
-    log = list(records(items(endpoint)))
+        return None, [], [], "每条提案 PR 请提交一个任务的材料。" if tasks else ""
+    log = list(records(items(f"{repo}/issues/{number}/comments")))
     start = next((i for i in reversed(range(len(log))) if log[i]["state"] == "registered"), len(log))
-    cycle = log[start:]
+    return tasks.pop(), log, log[start:], ""
+
+
+def latest_review(cycle):
+    return next((r for r in reversed(cycle) if r["state"] in {"submitted", *VERDICTS.values()}), {})
+
+
+def prepare(event, repo, number, head):
+    """Decide whether this PR revision needs a model call or only a reviewer request."""
+    pr = active_pr(event, repo, number, head)
+    if not pr:
+        return {}
+    if "pull_request" in event and (event.get("action") not in {"opened", "reopened", "converted_to_draft", "synchronize"}
+                                    or event["pull_request"]["head"]["sha"] != head):
+        return {}
+    task, log, cycle, message = read_round(repo, number)
+    if not task:
+        return {"message": message} if message else {}
+    revision = {"head": head, "path": task, "judge": judge_identity()}
     registered = cycle[0] if cycle else {}
-    judge = judge_identity()
-    review = next((r for r in reversed(cycle) if r["state"] in {"submitted", *VERDICTS.values()}), {})
-    if comment_event:
-        if any(r.get("source_comment") == event["comment"]["id"] for r in log):
-            return
-        if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
-            return emit(endpoint, "提案正文或评审配置已变更，请等待新一轮评审。")
-        return decide(endpoint, event, review, task, author, reviewer_pool(task, author), emit)
-    revision = {"head": head, "path": task, "judge": judge}
-    if registered.get("judge") != judge or not same_materials(repo, registered, head, task):
-        emit(endpoint, f"已登记专家材料 `{task}/`，提交 `{head}`。"
+    fresh = registered.get("judge") != revision["judge"] or not same_materials(repo, registered, head, task)
+    if fresh:
+        cycle = []
+    seen = {r["state"] for r in cycle}
+    if latest_review(cycle):
+        return {}
+    previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)
+    round_number = 1 + sum(r["state"] == "submitted" and r.get("head") == head for r in log)
+    plan = {"revision": revision, "register": fresh, "seen": sorted(seen),
+            "previous": previous, "round": round_number, "author": pr["user"]["login"].lower()}
+    if "feedback" not in seen:
+        model = review_model()
+        allowed = event["repository"]["private"] or pr["author_association"] in {"MEMBER", "OWNER", "COLLABORATOR"}
+        plan["action"] = "review" if allowed and model["endpoint"] and model["model"] else "pending-model"
+    return plan
+
+
+def publish(event, repo, number, head, plan, result):
+    """Publish a current scientific review and assign one reviewer after feedback exists."""
+    if not plan or not active_pr(event, repo, number, head):
+        return
+    endpoint = f"{repo}/issues/{number}/comments"
+    if "message" in plan:
+        return post(endpoint, plan["message"])
+    revision = plan["revision"]
+    task, judge = revision["path"], revision["judge"]
+    if plan["register"]:
+        post(endpoint, f"已登记专家材料 `{task}/`，提交 `{head}`。"
              f"审核标准 `{judge['rubric_sha256'][:12]}`，模型 `{judge['model'] or '未配置'}`。",
              {**revision, "state": "registered"})
-        cycle, review = [], {}
-    seen = {r["state"] for r in cycle}
-
-    allow_model = (event["repository"]["private"] or
-                   pr["author_association"] in {"MEMBER", "OWNER", "COLLABORATOR"})
-    if not self_check(endpoint, revision, seen, allow_model, repo, emit):
+    if plan.get("action") == "missing-instruction":
+        return post(endpoint, "请在任务目录提交非空的 instruction.md。")
+    if plan.get("action") == "pending-model":
+        if "pending-model" not in plan["seen"]:
+            post(endpoint, "模型未获授权或配置不全，请维护者检查后重跑。", {**revision, "state": "pending-model"})
         return
-    if api(f"{repo}/pulls/{number}")["head"]["sha"] != head:
-        return
-    if review:
-        return
-    candidates = reviewer_pool(task, author)
+    if plan.get("action") == "review":
+        if result is None:
+            if "feedback-error" not in plan["seen"]:
+                post(endpoint, f"`{head}` 的文本评审未完成，请维护者查看工作流日志后重试。", {**revision, "state": "feedback-error"})
+            return
+        answer = result["review"]
+        if result.get("author_fit_review"):
+            answer += "\n\n" + result["author_fit_review"]
+        body = "\n".join("    " + line for line in answer.splitlines())
+        post(endpoint, f"`{head}` · **{result['decision']}**\n\n{body}", {**revision, "state": "feedback"})
+    candidates = reviewer_pool(task, plan["author"])
     if not candidates:
-        return emit(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")
-    previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)
+        return post(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")
+    previous = plan["previous"]
     reviewer = previous if previous in candidates else least_loaded(repo.removeprefix("repos/"), candidates)
-    round_number = 1 + sum(r["state"] == "submitted" and r.get("head") == head for r in log)
-    submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": round_number,
+    submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": plan["round"],
                  "native_request": "open"}
     ref = decision_ref(submitted)
-    emit(endpoint, f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
+    post(endpoint, f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
          f"`/revise {ref}` 或 `/decline {ref}`，下一行写明理由。", submitted)
 
 
-def evaluate(event, repo, number, head, output):
-    """Collect trusted comments on the runner, including a gateway failure notice."""
-    comments = []
+def record_decision(event, repo, number, head):
+    """Validate the assigned human reviewer's command against the active proposal round."""
+    pr = active_pr(event, repo, number, head)
+    if not pr:
+        return
+    task, log, cycle, message = read_round(repo, number)
     endpoint = f"{repo}/issues/{number}/comments"
-
-    def collect(target, body, record=None):
-        if target != endpoint:
-            raise ValueError("Comment target differs from the selected PR")
-        comments.append({"message": body, "record": record})
-
-    try:
-        process(event, repo, collect, pinned_head=head)
-    finally:
-        output.write_text(json.dumps(comments))
-
-
-def publish(event, repo, number, head, output):
-    comments = json.loads(output.read_text())
-    if not comments:
+    if not task:
+        if message:
+            post(endpoint, message)
         return
-    pr = api(f"{repo}/pulls/{number}")
-    if (pr["state"] != "open" or not pr["draft"] or pr["head"]["sha"] != head
-            or pr["base"]["ref"] != event["repository"]["default_branch"]):
+    if any(r.get("source_comment") == event["comment"]["id"] for r in log):
         return
-    for comment in comments:
-        post(f"{repo}/issues/{number}/comments", **comment)
+    registered = cycle[0] if cycle else {}
+    if registered.get("judge") != judge_identity() or not same_materials(repo, registered, head, task):
+        return post(endpoint, "提案正文或评审配置已变更，请等待新一轮评审。")
+    author = pr["user"]["login"].lower()
+    if active_pr(event, repo, number, head):
+        return decide(endpoint, event, latest_review(cycle), task, author, reviewer_pool(task, author))
 
 
 def sync_proposal_request(repo, number, pr):
@@ -349,16 +340,43 @@ def sync_labels(event, repo, number, head):
         api(f"{issue}/labels", "-F", f"labels[]={wanted}")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("evaluate", "publish", "labels"))
+    parser.add_argument("step", choices=("prepare", "materials", "publish", "decision", "labels"))
     step = parser.parse_args().step
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
     number = int(os.environ["PR_NUMBER"])
     head = os.environ["REVIEW_HEAD"]
-    if step == "labels":
-        sync_labels(event, repo, number, head)
+    work = Path(os.environ["RUNNER_TEMP"])
+    state = work / "proposal-round.json"
+    if step == "prepare":
+        plan = prepare(event, repo, number, head)
+        state.write_text(json.dumps(plan))
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print("review=" + str(plan.get("action") == "review").lower(), file=stream)
+    elif step == "materials":
+        plan = json.loads(state.read_text())
+        task = plan["revision"]["path"]
+        text = proposal_markdown(repo, head, task)
+        if not text:
+            plan["action"] = "missing-instruction"
+            state.write_text(json.dumps(plan))
+            raise SystemExit(f"Missing or empty {task}/instruction.md")
+        (work / "proposal.md").write_text(text)
+    elif step == "publish":
+        result = None
+        if os.environ["RUBRIC_OUTCOME"] == "success":
+            result = json.loads((work / "proposal-result.json").read_text())
+        publish(event, repo, number, head, json.loads(state.read_text()), result)
+    elif step == "decision":
+        verdict = record_decision(event, repo, number, head)
+        if verdict:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+                print(f"verdict={verdict}", file=stream)
     else:
-        handler = evaluate if step == "evaluate" else publish
-        handler(event, repo, number, head, Path(os.environ["RUNNER_TEMP"]) / "proposal-comments.json")
+        sync_labels(event, repo, number, head)
+
+
+if __name__ == "__main__":
+    main()

@@ -7,12 +7,12 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_review import evaluate, process, publish, records, sync_labels
+from proposal_review import main, prepare, proposal_markdown, publish, record_decision, records, sync_labels
 from rubric_review import assess, review_model
 
 
@@ -36,7 +36,7 @@ class ProposalEventsTest(unittest.TestCase):
                   "SCI2ENV_MODEL": "lab-model"}
         self.enter(patch.dict(os.environ, config, clear=True))
         self.enter(patch("proposal_review.api", side_effect=self.api))
-        self.model = self.enter(patch("proposal_review.assess", return_value={"decision": "Accept", "review": "Good"}))
+        self.model = Mock(return_value={"decision": "Accept", "review": "Good"})
 
     def enter(self, mock):
         result = mock.start()
@@ -115,13 +115,66 @@ class ProposalEventsTest(unittest.TestCase):
             payload["pull_request"] = self.pr()
         if previous is not None:
             payload["changes"] = {"body": {"from": previous}}
-        process(payload, "repos/example/science")
+        if command:
+            record_decision(payload, "repos/example/science", 1, self.head)
+        else:
+            self.review(payload)
+
+    def review(self, event, change_head=False):
+        repo = "repos/example/science"
+        head = self.head
+        plan = prepare(event, repo, 1, head)
+        result = None
+        try:
+            if plan.get("action") == "review":
+                text = proposal_markdown(repo, head, self.task)
+                if text:
+                    result = self.model(text)
+        finally:
+            if change_head:
+                self.head = "f" * 40
+            publish(event, repo, 1, head, plan, result)
 
     def states(self):
         return [r["state"] for r in records(self.comments)]
 
     def sync(self, head=None):
         sync_labels({"repository": {"default_branch": "main"}}, "repos/example/science", 1, head or self.head)
+
+    def test_workflow_commands_exchange_files_and_reject_a_duplicate_decision(self):
+        repo = {"default_branch": "main", "private": True}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            event_file = root / "event.json"
+            output = root / "github-output"
+            self.enter(patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": "example/science", "GITHUB_EVENT_PATH": str(event_file),
+                "RUNNER_TEMP": work, "GITHUB_OUTPUT": str(output), "PR_NUMBER": "1",
+                "REVIEW_HEAD": self.head, "RUBRIC_OUTCOME": "success",
+            }))
+            def step(name):
+                with patch.object(sys, "argv", ["proposal_review.py", name]):
+                    main()
+
+            event_file.write_text(json.dumps({"action": "opened", "repository": repo, "pull_request": self.pr()}))
+            step("prepare")
+            self.assertEqual(output.read_text(), "review=true\n")
+            step("materials")
+            self.assertEqual((root / "proposal.md").read_text(), self.text + "\n\n## solution/solution.md\n\n复现步骤")
+            (root / "proposal-result.json").write_text(json.dumps({"decision": "Accept", "review": "Good"}))
+            step("publish")
+            step("labels")
+            self.assertEqual(self.requests, {"scientist"})
+
+            event_file.write_text(json.dumps({"repository": repo, "issue": {"number": 1}, "comment": {
+                "id": 999, "user": {"login": "scientist"}, "body": f"/revise {self.head}\nClarify the units.",
+            }}))
+            step("decision")
+            step("decision")
+            step("labels")
+            self.assertEqual(self.states().count("revision-requested"), 1)
+            self.assertEqual(output.read_text().count("verdict=revision-requested"), 1)
+            self.assertFalse(self.requests)
 
     def test_sidebar_shows_only_current_human_verdict(self):
         self.event("opened")
@@ -393,7 +446,7 @@ class ProposalEventsTest(unittest.TestCase):
 
     def test_failed_gateway_can_retry_without_submitting(self):
         self.model.side_effect = OSError("unavailable")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(OSError):
             self.event("opened")
         self.assertEqual(self.states(), ["registered", "feedback-error"])
         self.model.side_effect = None
@@ -402,19 +455,11 @@ class ProposalEventsTest(unittest.TestCase):
 
     def staged(self, fail=False, change_head=False):
         event = {"repository": {"private": True, "default_branch": "main"}, "inputs": {"pr_number": "1"}}
-        head = self.head
-        with tempfile.TemporaryDirectory() as work:
-            output = Path(work) / "comments.json"
-            previous = list(self.comments)
-            if fail:
-                with self.assertRaises(RuntimeError):
-                    evaluate(event, "repos/example/science", 1, head, output)
-            else:
-                evaluate(event, "repos/example/science", 1, head, output)
-            self.assertEqual(self.comments, previous)
-            if change_head:
-                self.head = "f" * 40
-            publish(event, "repos/example/science", 1, head, output)
+        if fail:
+            with self.assertRaises(OSError):
+                self.review(event, change_head)
+        else:
+            self.review(event, change_head)
 
     def test_manual_retry_preserves_assignment(self):
         self.event("opened")

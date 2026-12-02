@@ -1,15 +1,10 @@
-name: Proposal and human review
+name: Proposal review
 
-# 审核上游已经创建的 PR。专家材料位于 tasks/<domain>/<field>/<task-name>/。
-# 以下事件会启动审核或记录人工决定：
-#   - 打开、重开、转回草稿状态或推送新提交：评审当前版本的 Markdown。
-#   - 维护者手动运行并填写 pr_number：重新检查指定的 PR。
-#   - 评审人在 PR 下评论 /approve、/revise 或 /decline：核对送审版本，记录人工裁决。
+# 对同一 PR 的每版提案做科学评审。已有意见可以复用；材料变化后保留旧记录并重新送审。
+# 进入任务包评审阶段时，仅同步现有标签和评审请求。
 on:
   pull_request_target:
     types: [opened, reopened, converted_to_draft, ready_for_review, synchronize]
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -21,17 +16,10 @@ permissions: {}
 
 jobs:
   check-trigger:
-    # 先用事件本身能提供的信息做筛选，普通评论直接跳过，省去启动 runner 和查询 GitHub 的开销。
-    # issue_comment 同时包含 Issue 和 PR 评论，所以还要检查 issue.pull_request。
-    # 命令前缀只用于路由；评论人和送审版本由 proposal_review.py 根据分派记录核验。
+    # PR 生命周期事件随提交到达；手动重试只接受默认分支的工作流。
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.pull_request.base.ref == github.event.repository.default_branch) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       (startsWith(github.event.comment.body, '/approve ') ||
-        startsWith(github.event.comment.body, '/revise ') ||
-        startsWith(github.event.comment.body, '/decline ')))
+      (github.event_name == 'pull_request_target' && github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -41,13 +29,13 @@ jobs:
       head: ${{ steps.resolve.outputs.head }}
     steps:
       # PR 事件可能排队：专家已推送 B 时，提交 A 的 opened 事件才轮到执行。
-      # 这里向 GitHub 查询当前 PR，发现 head 已变化就跳过 A。手动运行和评论事件
+      # 这里向 GitHub 查询当前 PR，发现 head 已变化就跳过 A。手动运行
       # 没有事件 head，使用查询到的当前提交。后续作业使用这次选定的提交。
       - name: Resolve PR and pin revision
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+          NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -62,8 +50,6 @@ jobs:
           route=review
           if ! jq -e '.draft' <<< "$pr" >/dev/null; then
             route=labels
-          elif [[ "$GITHUB_EVENT_NAME" == "issue_comment" ]]; then
-            route=decision
           fi
           {
             echo "route=$route"
@@ -71,7 +57,7 @@ jobs:
             jq -r '"head=" + .head.sha' <<< "$pr"
           } >> "$GITHUB_OUTPUT"
 
-  proposal:
+  review:
     needs: check-trigger
     if: needs.check-trigger.outputs.route != ''
     runs-on: ubuntu-latest
@@ -99,45 +85,56 @@ jobs:
         run: |
           uv sync --locked --python 3.12 --project .
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      # 仅在文本评审步骤提供所选网关的密钥。人工裁决使用既有评审记录。
-      - name: Select proposal gateway credential
-        id: gateway
+      - name: Resolve proposal and review round
+        id: round
         if: needs.check-trigger.outputs.route == 'review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+        run: python3 .github/scripts/proposal_review.py prepare
+
+      # 专家材料可能分布在多个 Markdown 文件中。从固定提交读出文本，
+      # 放入 runner 临时目录，作为 rubric_review.py 的唯一提案输入。
+      - name: Write proposal to file
+        if: steps.round.outputs.review == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/proposal_review.py materials
+
+      - name: Read LLM config
+        id: config
+        if: steps.round.outputs.review == 'true'
         working-directory: ci_checks
         env:
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
         run: |
           python3 -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
-      # evaluate 先读机器人以往的版本记录。对新的材料版本，用模型比较题面、
-      # 参考方法和评分说明。重复事件复用已有反馈。收到人工裁决时，只核验
-      # 评审人、送审版本和理由。两条路径都把待发评论写到 runner 的临时文件。
-      - name: Evaluate proposal or validate human decision
-        id: evaluate
-        if: needs.check-trigger.outputs.route != 'labels'
+
+      - name: Run rubric review
+        id: rubric
+        if: steps.round.outputs.review == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
-          SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
           SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
           SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
-          SCI2ENV_REVIEW_API_KEY: ${{ needs.check-trigger.outputs.route == 'review' && secrets[steps.gateway.outputs.secret] || '' }}
-        run: python3 .github/scripts/proposal_review.py evaluate
-      # 模型调用失败时，evaluate 会留下故障说明再报错，所以失败也要进入发布步骤。
-      # publish 会重查 PR：如果专家在模型审核期间推送了新提交，就丢弃旧结果。
-      # 仍是同一版时才发布评论，保留历史记录供后续核对送审版本和评审人。
+          SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
+        run: python3 ci_checks/rubric_review.py "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
+
+      # 对已评过的版本补齐送审记录；模型失败时发布可重试的提示。
+      # 发布前再次核对 PR head，避免把旧版意见贴到新提交。
       - name: Format and post comment
-        if: >-
-          !cancelled() && (steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+        if: "!cancelled() && steps.round.outcome == 'success'"
         env:
           GH_TOKEN: ${{ github.token }}
+          RUBRIC_OUTCOME: ${{ steps.rubric.outcome }}
+          SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
+          SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
         run: python3 .github/scripts/proposal_review.py publish
-      # 从机器人已发布的本轮人工裁决恢复标签。即使上次写标签失败，重跑也无需再次审批。
-      # 进入实现阶段后继续核对 Markdown 版本，单独推送构建文件可沿用批准标签。
-      - name: Sync proposal verdict labels and review request
-        if: >-
-          !cancelled() && (needs.check-trigger.outputs.route == 'labels' ||
-          steps.evaluate.outcome == 'success' || steps.evaluate.outcome == 'failure')
+
+      - name: Sync proposal labels and review request
+        if: "!cancelled() && (needs.check-trigger.outputs.route == 'labels' || steps.round.outcome == 'success')"
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/proposal_review.py labels
