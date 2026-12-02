@@ -1,0 +1,104 @@
+name: Task validation report
+
+# 检查脚本在只读的 PR 作业运行。这里从默认分支启动，读取 GitHub 记录的步骤结论，
+# 在原 PR 更新同一条报告并给受检提交登记 Check。报告作业不检出 PR，也不读取任务日志。
+on:
+  workflow_run:
+    workflows: ["Proposal and package checks"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: task-report-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Resolve the validation run and current PR
+        id: resolve
+        env:
+          FORK: ${{ github.event.workflow_run.head_repository.owner.login }}
+          FORK_ID: ${{ github.event.workflow_run.head_repository.id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          run=$(gh api "$repo/actions/runs/$RUN_ID")
+          [[ $(jq -r '.path' <<< "$run") == ".github/workflows/check-pr.yml" ]] || exit 0
+          [[ $(jq -r '.run_attempt' <<< "$run") == "$ATTEMPT" ]] || exit 0
+          gh api "$repo/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" > jobs.json
+          mode=$(jq -r '
+            if any(.jobs[]; .name == "Task validation" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
+            then "docker"
+            elif any(.jobs[] | .steps[]?; .name == "Resource-specific runner required" and .conclusion == "success")
+            then "manual" else empty end' jobs.json)
+          [[ -n "$mode" ]] || exit 0
+          pr=$(gh api -X GET "$repo/pulls" -f state=open -f base="$DEFAULT_BRANCH" -f head="$FORK:$BRANCH" |
+            jq -r --arg sha "$HEAD_SHA" --argjson fork "$FORK_ID" \
+              '[.[] | select(.head.sha == $sha and .head.repo.id == $fork)] | if length == 1 then .[0].number else empty end')
+          [[ -n "$pr" ]] || exit 0
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.number != ''
+        with:
+          path: base
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        if: steps.resolve.outputs.number != ''
+      - name: Render validation comment
+        id: render
+        if: steps.resolve.outputs.number != ''
+        env:
+          PR: ${{ steps.resolve.outputs.number }}
+          MODE: ${{ steps.resolve.outputs.mode }}
+        run: |
+          # 仅接收四个固定步骤的状态。PR 编号、任务路径、提交版本均从 GitHub 和评审记录核对。
+          task=$(cd base && uv run --locked --directory .github/scripts python -c '
+          import os
+          from proposal_review import current_verdict
+          v = current_verdict("repos/" + os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ["HEAD_SHA"])
+          print(v["path"] if v.get("state") == "approved" else "")')
+          [[ "$task" =~ ^tasks/([a-z0-9]+(-[a-z0-9]+)*/){2}[a-z0-9]+(-[a-z0-9]+)*$ ]] || exit 0
+          tasks='[]'
+          manual='[]'
+          mkdir -p "results/$(dirname "$task")"
+          if [[ "$MODE" == "docker" ]]; then
+            tasks=$(jq -nc --arg t "$task" '[$t]')
+            jq 'def flag($n): [.steps[]? | select(.name == $n) | .conclusion][0] |
+              if . == "success" then "true" elif . == "failure" then "false" else "" end;
+              .jobs[] | select(.name == "Task validation") |
+              {similarity: flag("Similarity"), docker_build: flag("Docker build"), oracle: flag("Oracle"), nop: flag("Nop")}' \
+              jobs.json > "results/$task.json"
+          else
+            manual=$(jq -nc --arg t "$task" '[{path:$t,reason:"requires a dedicated backend or accelerator"}]')
+          fi
+          python3 base/.github/scripts/render_validation_comment.py --results-dir results --tasks "$tasks" --manual "$manual" \
+            --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --head-sha "$HEAD_SHA" --footer "Task package validation." \
+            --out comment.md --conclusions-out conclusions.json
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
+          [[ "$current" == "$HEAD_SHA" ]] && echo "current=true" >> "$GITHUB_OUTPUT"
+          exit 0
+      - uses: marocchino/sticky-pull-request-comment@v2
+        if: steps.render.outputs.current == 'true'
+        with:
+          header: task-validation
+          number: ${{ steps.resolve.outputs.number }}
+          path: comment.md
+      - name: Post execution check on the tested commit
+        if: steps.render.outputs.current == 'true' && steps.resolve.outputs.mode == 'docker'
+        run: bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json

@@ -262,6 +262,16 @@ def publish(event, repo, number, head, output):
         post(f"{repo}/issues/{number}/comments", **comment)
 
 
+def current_verdict(repo, number, head):
+    """Return the last human decision if its round still covers this commit."""
+    history = list(records(items(f"{repo}/issues/{number}/comments")))
+    latest = next((r for r in reversed(history)
+                   if r["state"] in {"registered", "submitted", *VERDICTS.values()}), {})
+    if latest.get("state") in VERDICTS.values() and same_materials(repo, latest, head, latest["path"]):
+        return latest
+    return {}
+
+
 def sync_labels(event, repo, number, head):
     """Reflect the last human verdict for this revision in the PR sidebar."""
     pr = api(f"{repo}/pulls/{number}")
@@ -272,12 +282,8 @@ def sync_labels(event, repo, number, head):
     current = {label["name"] for label in pr["labels"]} & set(VERDICT_LABELS.values())
     # A registration starts a new round. Keep the old decision in the timeline,
     # but remove its label even if the new model review hasn't finished.
-    history = records(items(f"{issue}/comments"))
-    latest = next((r for r in reversed(list(history))
-                   if r["state"] in {"registered", "submitted", *VERDICTS.values()}), {})
+    latest = current_verdict(repo, number, head)
     wanted = VERDICT_LABELS.get(latest.get("state"))
-    if wanted and not same_materials(repo, latest, head, latest["path"]):
-        wanted = None
     for name in current - {wanted}:
         api(f"{issue}/labels/{quote(name, safe='')}", "-X", "DELETE")
     if wanted and wanted not in current:

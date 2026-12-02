@@ -8,15 +8,20 @@ permissions:
 
 jobs:
   check:
+    outputs:
+      task: ${{ steps.package.outputs.task_dir }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Test proposal decisions
-        run: uv run --locked python -m unittest discover -s tests
+        run: |
+          uv run --locked python -m unittest discover -s tests
+          uv run --locked python -m unittest discover -s .github/scripts/tests
       # Experts submit instructions and attachments before a runnable package exists.
       # Only export a directory for shell checks once package configuration is present.
       - name: Detect and validate the changed task directory
@@ -24,7 +29,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git diff --name-only --no-renames -z "$BASE" HEAD -- tasks/ > "$RUNNER_TEMP/task-files"
+          git diff --name-only --no-renames -z "$BASE...HEAD" -- tasks/ > "$RUNNER_TEMP/task-files"
           slug='[a-z0-9]+(-[a-z0-9]+)*'
           pattern="^(tasks/$slug/$slug/$slug)/(.+)$"
           task_dir=''
@@ -107,3 +112,80 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
+
+  route:
+    needs: check
+    if: github.event.action == 'synchronize' && needs.check.outputs.task != '' && github.base_ref == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      task: ${{ steps.route.outputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Select approved CPU package
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          PACKAGE: ${{ needs.check.outputs.task }}
+        run: |
+          selected=$(uv run --locked --python 3.12 python .github/scripts/validation_route.py \
+            --repo "$GITHUB_REPOSITORY" --pr "$PR" --before "$BEFORE" --head "$HEAD_SHA" --branch "$GITHUB_BASE_REF")
+          echo "backend=$(jq -r '.backend // empty' <<< "$selected")" >> "$GITHUB_OUTPUT"
+          if jq -e --arg package "$PACKAGE" '.backend == "docker" and .task == $package' <<< "$selected" >/dev/null; then
+            echo "task=$PACKAGE" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Resource-specific runner required
+        if: steps.route.outputs.backend == 'manual'
+        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
+
+  validation:
+    name: Task validation
+    needs: route
+    if: needs.route.outputs.task != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TASK: ${{ needs.route.outputs.task }}
+    steps:
+      # 任务内容固定到 PR head。检查程序与参考题库来自 base。运行任务的步骤不接收网关密钥。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          sparse-checkout: ${{ needs.route.outputs.task }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install Harbor
+        run: uv tool install --python 3.12 'harbor==0.27.0'
+      - name: Similarity
+        run: uv run --no-project --python 3.12 --with scikit-learn==1.6.1 python base/ci_checks/check-similarity.py "pr/$TASK" base/tasks
+      - name: Docker build
+        id: build
+        run: |
+          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-solver --context "pr/$TASK/environment"
+          python3 base/.github/scripts/retry_docker_build.py --tag sci2env-verifier --context "pr/$TASK/tests"
+      - name: Oracle
+        run: |
+          harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
+          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json
+      - name: Nop
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          harbor run -p "pr/$TASK" --agent nop --env docker --force-build -o trials --job-name nop
+          jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 0)' trials/nop/*/result.json
