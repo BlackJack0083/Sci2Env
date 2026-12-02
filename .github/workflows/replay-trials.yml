@@ -1,0 +1,229 @@
+name: Replay recorded Harbor trials
+
+# Resolve only archives announced by the /run workflow in the same PR.
+# The analysis judge sees the source task; the regrader sees the current verifier.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+
+permissions: {}
+env:
+  MODE: ${{ inputs.mode }}
+  SCI2ENV_TRIAL_STORE: ${{ vars.SCI2ENV_TRIAL_STORE }}
+  SCI2ENV_S3_ENDPOINT: ${{ vars.SCI2ENV_S3_ENDPOINT }}
+  AWS_DEFAULT_REGION: ${{ vars.SCI2ENV_S3_REGION || 'us-east-1' }}
+  AWS_EC2_METADATA_DISABLED: "true"
+
+jobs:
+  source:
+    runs-on: ${{ vars.SCI2ENV_CPU_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      source_run: ${{ steps.resolve.outputs.source_run }}
+      source_attempt: ${{ steps.resolve.outputs.source_attempt }}
+      task: ${{ steps.resolve.outputs.task }}
+      target: ${{ steps.resolve.outputs.target }}
+      head: ${{ steps.resolve.outputs.head }}
+      jobs: ${{ steps.resolve.outputs.jobs }}
+      runner: ${{ steps.resolve.outputs.runner }}
+      backend: ${{ steps.resolve.outputs.backend }}
+      judge: ${{ steps.resolve.outputs.judge }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - id: resolve
+        name: Resolve source archive, pinned task and runner
+        env:
+          COMMAND: ${{ github.event.comment.body }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          PR: ${{ github.event.issue.number }}
+          GPU_RUNNER: ${{ vars.SCI2ENV_GPU_RUNNER }}
+          SCI2ENV_CPU_RUNNER: ${{ vars.SCI2ENV_CPU_RUNNER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCI2ENV_S3_READ_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCI2ENV_S3_READ_SECRET }}
+          AWS_SESSION_TOKEN: ${{ secrets.SCI2ENV_S3_READ_TOKEN }}
+        run: .venv/bin/python .github/scripts/trial_replay.py resolve
+
+  replay:
+    needs: source
+    if: needs.source.outputs.task != ''
+    permissions:
+      contents: read
+    runs-on: ${{ needs.source.outputs.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.source.outputs.jobs) }}
+    env:
+      JOB_INDEX: ${{ matrix.job.index }}
+      SOLVER_MODEL: ${{ matrix.job.model }}
+      SOLVER_AGENT: ${{ matrix.job.agent }}
+      HEAD_SHA: ${{ needs.source.outputs.head }}
+      TARGET_SHA: ${{ needs.source.outputs.target }}
+      TASK: ${{ needs.source.outputs.task }}
+      SOURCE_RUN: ${{ needs.source.outputs.source_run }}
+      SOURCE_ATTEMPT: ${{ needs.source.outputs.source_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: pr
+          ref: ${{ needs.source.outputs.target }}
+          sparse-checkout: /${{ needs.source.outputs.task }}/
+          sparse-checkout-cone-mode: false
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.mode == 'verify'
+        with:
+          path: original
+          ref: ${{ needs.source.outputs.head }}
+          sparse-checkout: /${{ needs.source.outputs.task }}/
+          sparse-checkout-cone-mode: false
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install Harbor and the trusted replay tools
+        run: |
+          uv sync --project base --locked --python 3.12
+          uv tool install --python 3.12 'harbor==0.27.0'
+      - name: Restore and verify the source job
+        env:
+          DIGEST: ${{ matrix.job.sha256 }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCI2ENV_S3_READ_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCI2ENV_S3_READ_SECRET }}
+          AWS_SESSION_TOKEN: ${{ secrets.SCI2ENV_S3_READ_TOKEN }}
+        run: base/.venv/bin/python base/.github/scripts/trial_archive.py get
+      - name: Check the task revision before replay
+        run: |
+          [[ -d "pr/$TASK" && -z "$(find pr -type l -print -quit)" ]]
+          base/.venv/bin/python base/.github/scripts/trial_replay.py prepare
+      - name: Check verifier GPU access
+        if: inputs.mode == 'verify' && needs.source.outputs.backend == 'docker-gpu'
+        run: base/.venv/bin/python base/.github/scripts/check_gpu_runner.py "pr/$TASK/task.toml"
+      - name: Run the current verifier against recorded outputs
+        if: inputs.mode == 'verify'
+        run: harbor jobs regrade recorded -p "pr/$TASK" -e docker -n 1 --job-name verify -o out
+      - name: Start model key proxy
+        id: proxy
+        if: inputs.mode == 'analyze' && (fromJSON(needs.source.outputs.judge).llm_provider == 'direct' || fromJSON(needs.source.outputs.judge).proxy_upstream != '')
+        env:
+          KEY_PROXY_OPENAI_API_KEY: ${{ fromJSON(needs.source.outputs.judge).proxy_secret && secrets[fromJSON(needs.source.outputs.judge).proxy_secret] || fromJSON(needs.source.outputs.judge).llm_provider == 'direct' && fromJSON(needs.source.outputs.judge).agent != 'claude-code' && secrets.OPENAI_API_KEY || '' }}
+          KEY_PROXY_OPENAI_UPSTREAM: ${{ fromJSON(needs.source.outputs.judge).proxy_upstream || 'https://api.openai.com' }}
+          KEY_PROXY_ANTHROPIC_API_KEY: ${{ fromJSON(needs.source.outputs.judge).agent == 'claude-code' && secrets.ANTHROPIC_API_KEY || '' }}
+        run: |
+          bash base/.github/scripts/start_key_proxy.sh
+      - name: Resolve model gateway
+        if: inputs.mode == 'analyze'
+        id: gateway
+        uses: ./base/.github/actions/gateway-env
+        with:
+          provider: ${{ fromJSON(needs.source.outputs.judge).proxy_upstream && 'direct' || fromJSON(needs.source.outputs.judge).llm_provider }}
+          agent: ${{ fromJSON(needs.source.outputs.judge).agent }}
+          model: ${{ fromJSON(needs.source.outputs.judge).model }}
+          config_file: base/.github/llm-config.yml
+          key_proxy_url: ${{ steps.proxy.outputs.url }}
+          key_proxy_token: ${{ steps.proxy.outputs.token }}
+          ppapi_api_key: ${{ !fromJSON(needs.source.outputs.judge).proxy_upstream && fromJSON(needs.source.outputs.judge).llm_provider == 'ppapi' && secrets.PPAPI_API_KEY || '' }}
+          ppapi_base_url: ${{ secrets.PPAPI_BASE_URL }}
+          portkey_api_key: ${{ !fromJSON(needs.source.outputs.judge).proxy_upstream && fromJSON(needs.source.outputs.judge).llm_provider == 'portkey' && secrets[fromJSON(needs.source.outputs.judge).portkey_key || 'PORTKEY_API_KEY'] || '' }}
+          portkey_base_url: ${{ secrets.PORTKEY_BASE_URL }}
+          portkey_provider: ${{ secrets.PORTKEY_PROVIDER }}
+          mercor_api_key: ${{ !fromJSON(needs.source.outputs.judge).proxy_upstream && fromJSON(needs.source.outputs.judge).llm_provider == 'mercor' && secrets.MERCOR_API_KEY || '' }}
+          mercor_base_url: ${{ secrets.MERCOR_BASE_URL }}
+          moonshot_api_key: ${{ !fromJSON(needs.source.outputs.judge).proxy_upstream && fromJSON(needs.source.outputs.judge).llm_provider == 'moonshot' && secrets.MOONSHOT_API_KEY || '' }}
+          moonshot_base_url: ${{ secrets.MOONSHOT_BASE_URL }}
+      - name: Analyze recorded trials with the scientific rubric
+        if: inputs.mode == 'analyze'
+        env:
+          GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
+          AGENT_CONFIG: ${{ needs.source.outputs.judge }}
+          AGENT: ${{ fromJSON(needs.source.outputs.judge).agent }}
+          MODEL: ${{ fromJSON(needs.source.outputs.judge).model }}
+        run: |
+          EXTRA_FLAGS=()
+          while IFS= read -r _b64; do
+            EXTRA_FLAGS+=("$(printf '%s' "$_b64" | base64 -d)")
+          done < <(printf '%s' "$GATEWAY_FLAGS_B64" | base64 -d | jq -r '.[] | @base64')
+          # Preserve a value with whitespace or a newline as one Harbor argument.
+          while IFS= read -r item; do
+            EXTRA_FLAGS+=("$(printf '%s' "$item" | base64 -d)")
+          done < <(jq -r '[((.kwargs // {}) | to_entries[] | "--ak", "\(.key)=\(.value)"),
+                            ((.env // {}) | to_entries[] | "--ae", "\(.key)=\(.value)")][] | @base64' <<< "$AGENT_CONFIG")
+          harbor analyze recorded -a "$AGENT" -m "$MODEL" -e docker -r base/rubrics/trial-analysis.toml --job-name analysis -o out "${EXTRA_FLAGS[@]}"
+      - name: Summarize trial results
+        env:
+          JUDGE_MODEL: ${{ fromJSON(needs.source.outputs.judge).model }}
+          JUDGE_AGENT: ${{ fromJSON(needs.source.outputs.judge).agent }}
+          SCRUB_MODEL_API_KEY: ${{ inputs.mode == 'analyze' && (fromJSON(needs.source.outputs.judge).proxy_secret && secrets[fromJSON(needs.source.outputs.judge).proxy_secret] || fromJSON(needs.source.outputs.judge).agent == 'claude-code' && secrets.ANTHROPIC_API_KEY || secrets.OPENAI_API_KEY) || '' }}
+          SCRUB_PROXY_TOKEN: ${{ steps.proxy.outputs.token }}
+        run: |
+          base/.venv/bin/python base/.github/scripts/trial_replay.py summarize
+          PYTHONPATH=base/.github/scripts base/.venv/bin/python -c 'from scrub_harbor_secrets import scrub_file, secret_values; assert scrub_file("report.json", secret_values()) != "deleted"'
+      - name: Store the replay report separately from the source job
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCI2ENV_S3_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCI2ENV_S3_WRITE_SECRET }}
+          AWS_SESSION_TOKEN: ${{ secrets.SCI2ENV_S3_WRITE_TOKEN }}
+        run: base/.venv/bin/python base/.github/scripts/trial_archive.py report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replay-result-${{ github.run_attempt }}-${{ matrix.job.index }}
+          path: summary.txt
+          if-no-files-found: error
+
+  report:
+    needs: [source, replay]
+    if: "!cancelled() && needs.source.result != 'skipped' && (needs.source.outputs.task != '' || needs.source.result == 'failure')"
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        if: needs.source.outputs.task != ''
+        with:
+          pattern: replay-result-${{ github.run_attempt }}-*
+          path: summaries
+      - name: Publish the report for this replay
+        if: "!cancelled()"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          SOURCE: ${{ needs.source.outputs.source_run }}
+          ATTEMPT: ${{ needs.source.outputs.source_attempt }}
+          TARGET: ${{ needs.source.outputs.target }}
+          MODELS: ${{ needs.source.outputs.jobs || '[]' }}
+          STATUS: ${{ needs.replay.result }}
+        run: |
+          python3 - <<'PYTHON' > replay.md
+          import json, os
+          from pathlib import Path
+          e = os.environ
+          print(f"### /{e['MODE']} · {e['STATUS']}\n")
+          if e["SOURCE"]:
+              print(f"源试跑 {e['SOURCE']} / {e['ATTEMPT']} · 受检版本 `{e['TARGET']}`\n")
+          for m in json.loads(e["MODELS"]):
+              summary = Path(f"summaries/replay-result-{e['GITHUB_RUN_ATTEMPT']}-{m['index']}/summary.txt")
+              print(f"**{m['agent']} · {m['model']}**\n")
+              if summary.exists():
+                  print(f"报告对象 `runs/{e['SOURCE']}/{e['ATTEMPT']}/{e['MODE']}/{e['GITHUB_RUN_ID']}/{e['GITHUB_RUN_ATTEMPT']}/{m['index']}.json`\n")
+              for line in (summary.read_text()[:8000] if summary.exists() else "未取得完整结果，见日志。").splitlines():
+                  print("    " + line)
+          print(f"\n[Actions 日志]({e['GITHUB_SERVER_URL']}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']})")
+          PYTHON
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file replay.md

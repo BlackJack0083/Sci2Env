@@ -22,7 +22,7 @@ def plan(repo, number, actor, mode, branch):
     if not package:
         return
     head, task = package["head"], package["task"]
-    runner = "ubuntu-latest"
+    runner = os.environ.get("SCI2ENV_CPU_RUNNER") or "ubuntu-latest"
     if mode == "run":
         if package["backend"] == "manual":
             raise ValueError("This task requires a backend other than Docker")
@@ -32,9 +32,19 @@ def plan(repo, number, actor, mode, branch):
                 raise ValueError("Set the repository variable SCI2ENV_GPU_RUNNER to a Linux NVIDIA runner label")
         if not validated(repo, head, task):
             raise ValueError("Run /validate on this PR head before starting model trials")
+    entries, attempts = model_entries(mode)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+        for k, v in {"task": task, "head": head, "runner": runner, "backend": package["backend"], "matrix": json.dumps(entries),
+                     "attempts": attempts}.items():
+            print(f"{k}={v}", file=stream)
+
+
+def model_entries(mode):
     config = yaml.safe_load((ROOT / ".github/llm-config.yml").read_text())
     run = config["harbor_run"]
-    entries = [config["review"]] if mode == "review" else [e for e in run["agents"] if e.get("run")]
+    if mode == "analyze" and not config["analyze"].get("enabled", True):
+        raise ValueError("Trial analysis is disabled in llm-config.yml")
+    entries = [config[mode]] if mode in {"analyze", "review"} else [e for e in run["agents"] if e.get("run")]
     if mode == "run" and (run["env"] != "docker" or run["trials"] < 1):
         raise ValueError("Configure a Docker trial with at least one attempt")
     for entry in entries:
@@ -53,10 +63,7 @@ def plan(repo, number, actor, mode, branch):
             raise ValueError(f"Use terminus-2 for a proxied model trial on {provider}")
     if not entries:
         raise ValueError("No enabled model in .github/llm-config.yml")
-    with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-        for k, v in {"task": task, "head": head, "runner": runner, "backend": package["backend"], "matrix": json.dumps(entries),
-                     "attempts": 1 if mode == "review" else run["trials"]}.items():
-            print(f"{k}={v}", file=stream)
+    return entries, run["trials"] if mode == "run" else 1
 
 
 if __name__ == "__main__":

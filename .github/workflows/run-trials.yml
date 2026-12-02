@@ -36,6 +36,7 @@ jobs:
         id: plan
         env:
           GPU_RUNNER: ${{ vars.SCI2ENV_GPU_RUNNER }}
+          SCI2ENV_CPU_RUNNER: ${{ vars.SCI2ENV_CPU_RUNNER }}
           MODE: run
           PR: ${{ github.event.issue.number }}
           ACTOR: ${{ github.event.comment.user.login }}
@@ -164,6 +165,7 @@ jobs:
             [[ ! -e "pr/$TASK/$dir/docker-compose.yaml" ]] || { echo "::error::Custom Compose requires a dedicated runner"; exit 1; }
           done
       - name: Run agent trial
+        id: rollout
         env:
           GATEWAY_FLAGS_B64: ${{ steps.gateway.outputs.extra_flags_b64 }}
           BACKEND: ${{ needs.check-trigger.outputs.backend }}
@@ -190,6 +192,75 @@ jobs:
           name: model-result-${{ strategy.job-index }}
           path: result.txt
           if-no-files-found: error
+
+      - name: Pack the Harbor job and redact credentials
+        if: "!cancelled() && vars.SCI2ENV_TRIAL_STORE != '' && (steps.rollout.outcome == 'success' || steps.rollout.outcome == 'failure')"
+        id: archive
+        env:
+          SCRUB_PROXY_TOKEN: ${{ steps.proxy.outputs.token }}
+          SCRUB_MODEL_API_KEY: ${{ matrix.config.proxy_secret && secrets[matrix.config.proxy_secret] || matrix.config.agent == 'claude-code' && secrets.ANTHROPIC_API_KEY || secrets.OPENAI_API_KEY }}
+          SCRUB_GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.12 python base/.github/scripts/trial_archive.py pack
+      - name: Upload recorded job to object storage
+        id: upload
+        if: "!cancelled() && steps.archive.outcome == 'success'"
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          SCI2ENV_TRIAL_STORE: ${{ vars.SCI2ENV_TRIAL_STORE }}
+          SCI2ENV_S3_ENDPOINT: ${{ vars.SCI2ENV_S3_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.SCI2ENV_S3_REGION || 'us-east-1' }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCI2ENV_S3_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCI2ENV_S3_WRITE_SECRET }}
+          AWS_SESSION_TOKEN: ${{ secrets.SCI2ENV_S3_WRITE_TOKEN }}
+        run: uv run --no-project --python 3.12 python base/.github/scripts/trial_archive.py put
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && steps.upload.outcome == 'success'"
+        with:
+          name: trial-receipt-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: receipt-*.json
+          if-no-files-found: error
+
+  publish-archive:
+    needs: [check-trigger, trials]
+    if: "!cancelled() && vars.SCI2ENV_TRIAL_STORE != '' && needs.check-trigger.outputs.task != ''"
+    runs-on: ${{ vars.SCI2ENV_CPU_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: trial-receipt-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: receipts
+      - name: Commit manifest after every model archive exists
+        env:
+          PR: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ needs.check-trigger.outputs.head }}
+          TASK: ${{ needs.check-trigger.outputs.task }}
+          MATRIX: ${{ needs.check-trigger.outputs.matrix }}
+          SCI2ENV_TRIAL_STORE: ${{ vars.SCI2ENV_TRIAL_STORE }}
+          SCI2ENV_S3_ENDPOINT: ${{ vars.SCI2ENV_S3_ENDPOINT }}
+          AWS_DEFAULT_REGION: ${{ vars.SCI2ENV_S3_REGION || 'us-east-1' }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCI2ENV_S3_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCI2ENV_S3_WRITE_SECRET }}
+          AWS_SESSION_TOKEN: ${{ secrets.SCI2ENV_S3_WRITE_TOKEN }}
+        run: uv run --no-project --python 3.12 python .github/scripts/trial_archive.py publish
+      - name: Record the source run for /analyze and /verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ needs.check-trigger.outputs.head }}
+        run: |
+          printf '<!-- sci2env-trials run=%s attempt=%s -->\n\n试跑已归档 · `%s` · run `%s` / attempt `%s`\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > archive-comment.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file archive-comment.md
 
   report:
     needs: [check-trigger, post-placeholder, trials]

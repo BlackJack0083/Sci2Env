@@ -64,7 +64,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 | `proposal-review.yml` | [proposal-review.yml](.github/workflows/proposal-review.yml) 监听 PR 更新或手动重试。合并本轮 Markdown，运行 rubric，发布科学意见并分派一名领域评审人 |
 | `approve-proposal.yml`、`decline-proposal.yml` | [proposal-decision.yml](.github/workflows/proposal-decision.yml) 监听 PR 评论中的 `/approve`、`/revise`、`/decline`，核对评审人、版本和理由，记录裁决并回收本轮 review request。专家在同一 PR 返修 |
 | `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
-| `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；Hub 上传待接入 |
+| `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；试跑归档按仓库的对象存储配置启用 |
 | [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |
 | [static-checks.yml](.github/workflows/static-checks.yml) | 实现写回后，检查必需文件及十项静态规则 |
 | [validate-task-auto.yml](.github/workflows/validate-task-auto.yml)、[validate-task-report.yml](.github/workflows/validate-task-report.yml) | 静态检查通过后按任务声明执行 CPU/GPU Docker 验证。报告工作流在 PR 上更新结果 |
@@ -115,7 +115,7 @@ gpu_types = ["A100"]
 | `checks-passed`、`review-labels-trigger`、`review-labels`、`reassign-reviewer` | 通过可信的评审事件同步标签及原生 review request；`/reassign` 复用现有分派入口。 |
 | `task-fix-issue`、`infra-issue-owner`、`task-fix-pr-reviewers` | 修复 issue 回溯原题评审人，基础设施 issue 分给维护者；修复 PR 达到现有验收条件后，在当前池内优先邀请原领域和技术评审。 |
 | `rubric-regression`、`rubric-eval` | 在 Sci2Env 的 `rubric-regression.yml` 中对**提案**样例做离线检查，并支持从默认分支手动开启在线校准。上游针对**任务实现**整套标注任务的批量判读仍待接。 |
-| `verify-trials`、`analyze-trials` | 上游读取完整 trial 产物，分别重新打分、分析过程。现有 `/run` 仅保存 reward 摘要；接入前需为科研产物指定存储、访问范围和保留期。 |
+| `verify-trials`、`analyze-trials` | 维护者通过 `/verify` 用当前 verifier 对原答卷复评，通过 `/analyze` 用原试跑版本的题面和 TBS rubric 分析轨迹。数据来源为已发布的私有对象存储归档。 |
 | `allow-hosted`、`poll-hosted-runs`、`hub-access`、`notify-dashboard` | TBS 的远端作业、Hub 权限与外部看板。接入需选定对应服务、项目账号和回调地址。GPU Docker 试跑独立可用。 |
 | `auto-trials-on-review-request` | 该版 TBS 自身关闭了评审请求自动派发试跑。Sci2Env 用显式 `/run` 启动模型任务。 |
 | `run-cheat-trials`、`fortify-task` | 上游的对抗试跑和自动修改验收逻辑未移植。Sci2Env 已执行 Nop 基线；科学负例需要另有已知预期结果的样例。 |
@@ -143,6 +143,22 @@ gpu_types = ["A100"]
 配置文件为 [.github/llm-config.yml](.github/llm-config.yml)。将模型名改为账号已开通的部署，并在 GitHub Actions Secrets 中设置对应凭证。例如 direct 的 codex 用 `OPENAI_API_KEY`，claude-code 用 `ANTHROPIC_API_KEY`。实验室、Moonshot 等 Chat Completions 网关可以配置 `agent: terminus-2`、`model: openai/<部署名>` 和对应的 `llm_provider`，代理从该网关的 `base_url` 和 `api_key_secret` 取配置。现有模型条目是配置示例，一次 `/run` 会启动所有标记为 `run: true` 的组合。普通试跑不注入 hint。带提示试跑是否开设、提示如何提供，仍待讨论。
 
 [实现 rubric](rubrics/task-implementation.toml) 保留 TBS 的科学性、可解性、可重复性、判分与隔离等检查。学科以 Sci2Env 的任务路径为准；专家 Markdown 可以提供解法、难度与判分说明；资源按任务需要判断；允许科学任务分项给分；CTRF 可选。没有要求上游的 Hub 命名、统一八小时时限或 hint 格式。
+
+### 对象存储、轨迹分析与复评
+
+在仓库 **Settings → Secrets and variables → Actions** 配置以下项。未设置 `SCI2ENV_TRIAL_STORE` 时，`/run` 继续发布 reward 摘要；历史试跑只有在当时已归档时才能重放。
+
+| 类型 | 名称 | 用途 |
+| --- | --- | --- |
+| Variable | `SCI2ENV_TRIAL_STORE` | 专用于此仓库的私有 S3 前缀，如 `s3://<bucket>/sci2env`。设置后从下一次完整 `/run` 开始归档。 |
+| Variable | `SCI2ENV_S3_ENDPOINT`、`SCI2ENV_S3_REGION` | Lab S3 兼容服务的 HTTPS endpoint 和签名 region；标准 AWS endpoint 可省略，region 默认 `us-east-1`。 |
+| Secret | `SCI2ENV_S3_WRITE_KEY_ID`、`SCI2ENV_S3_WRITE_SECRET` | 向前缀内的 job、manifest 和复评报告写入对象。大文件上传使用 AWS CLI 的分片传输，按存储服务配置对应权限。 |
+| Secret | `SCI2ENV_S3_READ_KEY_ID`、`SCI2ENV_S3_READ_SECRET` | 按已知 key 读取 manifest 和原始 job。短期凭证另外设置对应的 `SCI2ENV_S3_WRITE_TOKEN` 或 `SCI2ENV_S3_READ_TOKEN`。 |
+| Variable | `SCI2ENV_CPU_RUNNER`、`SCI2ENV_GPU_RUNNER` | CPU 试跑和归档读写默认在 ubuntu-latest 上执行。若 endpoint 在内网，指定可达的隔离 CPU/GPU runner。涉及存储的 runner 需有 AWS CLI（`aws`）；执行 Harbor 的 runner 还需 Docker Compose。 |
+
+`/run` 先清理凭证，再将每个模型的完整 Harbor job（含空目录）分别压缩到 `runs/<run_id>/<attempt>/jobs/<index>.tar.gz`。所有模型的上传回执齐备后才写同级 `manifest.json`，记录任务、PR、原始 SHA、模型与 SHA-256。GitHub 只保存索引提示、回执与结果摘要。上游脱敏器对超过 1 GiB 的单个文件跳过扫描；Sci2Env 遇到该情况或需修改科学答卷才能脱敏时将本次归档标为失败。需要复评的科学输出须在任务中声明并由 Harbor 收集进 artifacts。大型只读输入宜引用固定版本，更新数据时同步提交其版本标识。
+
+维护者在同一 PR 评论 `/analyze` 或 `/verify`，默认使用最新已归档 run 的最新已发布 attempt，也可以指定 `/verify run_id=123 attempt=2`。两个入口都会核对来源 PR、下载校验和。前者在原版本题面上运行 `analyze` 配置的模型并使用 TBS `rubrics/trial-analysis.toml`；选择能处理该批轨迹的模型服务。后者要求当前版本有有效提案批准，使用该版本的独立 verifier。题面、环境、模型可见数据、工具或 solver 配置已改变时需要重新 `/run`。每个模型的 JSON 报告存放在源 run 前缀的 `<analyze或verify>/<报告run_id>/<报告attempt>/<index>.json` 下。归档失败后再次评论 `/run` 或重跑全部作业来生成完整的新 attempt。
 
 ### 本地评审与校准
 

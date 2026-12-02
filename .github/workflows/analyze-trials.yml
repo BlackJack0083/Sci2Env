@@ -1,0 +1,18 @@
+name: Analyze Trials
+
+# Resolve a saved /run in this PR. Maintainers may pin a run and its attempt.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+jobs:
+  replay:
+    if: github.event.issue.pull_request && (github.event.comment.body == '/analyze' || startsWith(github.event.comment.body, '/analyze '))
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/replay-trials.yml
+    with:
+      mode: analyze
+    secrets: inherit

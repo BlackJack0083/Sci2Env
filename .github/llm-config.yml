@@ -37,16 +37,6 @@ gateways:
     api_key_secret: MOONSHOT_API_KEY
     surfaces: [openai]
 
-# ── 试跑结果的归属与共享 ──
-# upload 控制是否将试跑记录上传到 Harbor Hub。visibility 设置可见性；
-# org 指定记录所属组织，share_orgs 和 share_users 列出额外获准访问的组织与用户。
-harbor_hub:
-  upload: false
-  visibility: private
-  org: ""
-  share_orgs: []
-  share_users: []
-
 # ── Harbor 试跑 ──
 # trials 是每道任务对每个选定 Agent 重复试跑的次数。
 harbor_run:
