@@ -18,7 +18,7 @@ import yaml
 import proposal_review
 from proposal_review import (HUMAN_REVIEW_GRADES, assignment_comment, close_declined, main, post,
                              prepare, proposal_materials, reconcile, record_decision, records, review_report)
-from rubric_review import assess, review_model
+from rubric_review import assess, proposal_text, read_documents, review_model
 
 
 class ProposalEventsTest(unittest.TestCase):
@@ -141,10 +141,11 @@ class ProposalEventsTest(unittest.TestCase):
         result = None
         try:
             if plan.get("action") == "review":
-                text, _, paths = proposal_materials(repo, head, self.task)
-                plan["revision"]["image_paths"] = paths
-                if text:
-                    result = self.model(text)
+                with tempfile.TemporaryDirectory() as temp:
+                    target, paths = proposal_materials(repo, head, self.task, Path(temp))
+                    plan["revision"]["image_paths"] = paths
+                    if target:
+                        result = self.model(proposal_text(read_documents(target)))
         finally:
             if change_head:
                 self.head = "f" * 40
@@ -223,7 +224,8 @@ gh() {
             step("prepare")
             self.assertEqual(output.read_text(), "review=true\n")
             step("materials")
-            self.assertEqual((root / "proposal.md").read_text(), self.expected_markdown())
+            target = Path(output.read_text().split("target=")[1].splitlines()[0])
+            self.assertEqual(proposal_text(read_documents(target)), self.expected_markdown())
             (root / "proposal-result.json").write_text(json.dumps({"decision": "Accept", "review": "Good"}))
             step("format-feedback")
             self.assertIn("grade=Accept", output.read_text())

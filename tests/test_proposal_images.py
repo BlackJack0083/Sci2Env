@@ -2,6 +2,7 @@
 import base64
 import json
 import sys
+import tempfile
 import unittest
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 from proposal_review import proposal_materials, same_materials
-from rubric_review import MAX_IMAGE_BYTES, assess, download_image, extract_image_urls, fetch_image_blocks
+from rubric_review import MAX_IMAGE_BYTES, download_image, extract_image_urls, fetch_image_blocks, main
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -41,16 +42,22 @@ class ProposalImagesTest(unittest.TestCase):
                     {"path": name, "sha": sha, "mode": "100644", "size": 10} for name, sha in paths.items()]}
             return {"content": base64.b64encode(blobs[key.removeprefix("blobs/")]).decode()}
 
-        with patch("proposal_review.api", side_effect=api), patch("rubric_review.download_image", return_value=PNG) as get:
-            text, blocks, paths = proposal_materials("repos/a/b", "pinned-head", TASK)
-        get.assert_called_once_with(remote)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        with patch("proposal_review.api", side_effect=api):
+            target, paths = proposal_materials("repos/a/b", "pinned-head", TASK, Path(temp.name))
         self.assertEqual(paths, [FIGURE, TASK + "/tests/curve.png"])
         responses = [BytesIO(json.dumps({"choices": [{"message": {"content": msg}}]}).encode()) for msg in
                      ("Decision: Accept", "Author-Fit: Direct\nCOI: None")]
-        with patch("rubric_review.urlopen", side_effect=responses) as service, patch(
+        with patch("rubric_review.download_image", return_value=PNG) as get, patch(
+                "rubric_review.urlopen", side_effect=responses) as service, patch(
                 "rubric_review.review_model", return_value={"model": "test", "endpoint": "https://test.invalid/v1",
                                                            "api_key_secret": "TEST_KEY"}):
-            result = assess(text, blocks)
+            with patch.object(sys, "argv", ["rubric_review.py", "--model", "test", "--author-fit", str(target)]), patch(
+                    "sys.stdout", new_callable=StringIO) as output:
+                main()
+            result = json.loads(output.getvalue())
+        get.assert_called_once_with(remote)
         self.assertEqual(result["decision"], "Accept")
         first, second = [json.loads(call.args[0].data)["messages"][1]["content"] for call in service.call_args_list]
         self.assertEqual([base64.b64decode(b["image_url"]["url"].split(",")[1]) for b in first[:-1]],
@@ -58,6 +65,25 @@ class ProposalImagesTest(unittest.TestCase):
         self.assertNotIn("avatar", first[-1]["text"])
         self.assertIsInstance(second, str)
         self.assertIn("Expert A", second)
+
+    def test_tbs_file_cli_discovers_images_and_author_fit_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            target = root / "proposal.md"
+            target.write_text("![chart](chart.png)\n\n## Author Information\nExpert A")
+            (root / "chart.png").write_bytes(PNG)
+            rubric = root / "rubric.md"
+            rubric.write_text("Test rubric")
+            with patch.object(sys, "argv", ["rubric_review.py", "-m", "test", "-r", str(rubric), str(target)]), patch(
+                    "rubric_review.call_llm", return_value="Decision: Accept") as model, patch(
+                    "sys.stdout", new_callable=StringIO) as output:
+                main()
+            model.assert_called_once()
+            system, user, model_name = model.call_args.args
+            self.assertEqual((system, model_name), ("Test rubric", "test"))
+            self.assertEqual(user[0]["type"], "image_url")
+            self.assertNotIn("Expert A", user[-1]["text"])
+            self.assertIsNone(json.loads(output.getvalue())["author_fit"])
 
     def test_image_dependency_invalidates_approval_only_for_referenced_paths(self):
         record = {"path": TASK, "head": "old", "image_paths": [FIGURE]}

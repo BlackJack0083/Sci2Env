@@ -173,12 +173,12 @@ export SCI2ENV_MODEL_URL=https://chat.ecnu.edu.cn/open/api/v1/chat/completions
 export SCI2ENV_MODEL=ecnu-max
 read -rs SCI2ENV_MODEL_KEY
 export SCI2ENV_MODEL_KEY
-uv run --locked python ci_checks/rubric_review.py --model ecnu-max proposal.md
+uv run --locked ci_checks/rubric_review.py --model ecnu-max --author-fit proposal.md
 uv run --locked python -m tools.proposal_eval --live
 unset SCI2ENV_MODEL_KEY
 ```
 
-首条 Python 命令输出本次评审 JSON。校准命令使用仓库自带的变星周期与开放式问题两个样例，逐题打印预期和实际档位，有偏差时返回非零。去掉 `--live` 可离线检查样例格式。若要同时查看作者匹配度与利益冲突披露，在提案 Markdown 中提供 `## Author Information` 章节。
+评审命令接受 Markdown 文件或任务目录，自动从正文识别图片。传入任务目录时会一并评审配套 Markdown，每张图相对于引用它的文件解析。`--author-fit` 开启独立的作者评审；不带该选项时仅运行科学评审。命令将结果 JSON 写到标准输出。校准命令使用仓库自带的变星周期与开放式问题两个样例，逐题打印预期和实际档位，有偏差时返回非零。去掉 `--live` 可离线检查样例格式。若要同时查看作者匹配度与利益冲突披露，在提案 Markdown 中提供 `## Author Information` 章节。
 
 **在 GitHub 上联调。** 在测试仓库的 **Settings → Secrets and variables → Actions** 设置同名的两个 Variables（`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL`）和一个 Secret（`SCI2ENV_MODEL_KEY`）。提案工作流使用完整的 Chat Completions URL。新开一条只含模拟材料的任务 PR，例如 `tasks/physical-sciences/astronomy/demo/instruction.md`，或在 **Actions → Proposal review → Run workflow** 指定现有测试 PR 编号。已完成的同一版评审会复用；要测新一轮可更新该任务的 Markdown。要验证原生 review request，还需在对应学科的评审池中填入一名有仓库访问权、且与 PR 作者不同的评审人。
 

@@ -6,10 +6,10 @@ from html import escape
 import json
 import os
 from pathlib import Path
-import posixpath
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import quote
 
 import yaml
@@ -17,8 +17,7 @@ import yaml
 from pick_reviewer import candidates as role_candidates, least_loaded
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci_checks"))
-from rubric_review import (MAX_IMAGE_BYTES, extract_image_urls, fetch_image_blocks, judge_identity,
-                          relative_image, remote_image, review_model, strip_author_info)
+from rubric_review import MAX_IMAGES, MAX_IMAGE_BYTES, judge_identity, proposal_image_urls, remote_image, review_model
 
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
@@ -114,7 +113,7 @@ def decide(endpoint, event, record, path, author, eligible):
     return result["state"]
 
 
-def proposal_materials(repo, head, task):
+def proposal_materials(repo, head, task, snapshot):
     """Resolve task documents and their embedded images against one immutable commit."""
     root = api(f"{repo}/git/commits/{head}")["tree"]["sha"]
     trees = {}
@@ -135,7 +134,7 @@ def proposal_materials(repo, head, task):
 
     task_tree = entry_at(task)
     if not task_tree or task_tree["type"] != "tree":
-        return "", [], []
+        return None, []
     listing = api(f"{repo}/git/trees/{task_tree['sha']}?recursive=1")
     if listing["truncated"]:
         raise ValueError("GitHub returned an incomplete proposal tree")
@@ -147,33 +146,32 @@ def proposal_materials(repo, head, task):
             docs[name[len(task) + 1:]] = base64.b64decode(blob["content"]).decode("utf-8-sig")
     instruction = docs.pop("instruction.md", "").strip()
     if not instruction:
-        return "", [], []
-    sections = []
-    sources = []
-    image_paths = []
-    for name, body in [("instruction.md", instruction), *sorted(docs.items())]:
-        sections.append(body if name == "instruction.md" else f"## {name}\n\n{body}")
-        for url in extract_image_urls(strip_author_info(body)):
-            if remote_image(url):
-                sources.append(url)
-            elif path := relative_image(url):
-                path = posixpath.normpath(posixpath.join(task, posixpath.dirname(name), path))
-                if path == ".." or path.startswith("../"):
-                    continue
-                sources.append(path)
-                image_paths.append(path)
+        return None, []
+    documents = {"instruction.md": instruction, **dict(sorted(docs.items()))}
+    target = snapshot / task
+    for name, body in documents.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
 
-    def read_image(path):
+    # Stage only regular local figures from the same Git tree. The reviewer discovers
+    # its own inputs from Markdown; remote attachments are fetched only at review time.
+    urls = proposal_image_urls(documents, task)
+    for path in urls[:MAX_IMAGES]:
+        if remote_image(path):
+            continue
         entry = files.get(path) if path.startswith(task + "/") else entry_at(path)
-        if not entry or entry["mode"] not in {"100644", "100755"}:
-            raise ValueError("no regular file at this PR revision")
+        if not entry or entry.get("mode") not in {"100644", "100755"}:
+            continue
         if entry["size"] > MAX_IMAGE_BYTES:
-            raise ValueError("image exceeds 5 MiB")
-        blob = api(f"{repo}/git/blobs/{entry['sha']}")
-        return base64.b64decode(blob["content"])
-
-    blocks = fetch_image_blocks(list(dict.fromkeys(sources)), read_image)
-    return "\n\n".join(sections), blocks, sorted(set(image_paths))
+            print(f"Skipping oversized proposal image {path!r}", file=sys.stderr)
+            continue
+        output = snapshot / path
+        if not output.exists():
+            blob = api(f"{repo}/git/blobs/{entry['sha']}")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(base64.b64decode(blob["content"]))
+    return target, sorted(path for path in urls if not remote_image(path))
 
 
 def same_materials(repo, record, head, task):
@@ -495,15 +493,16 @@ def main():
     elif step == "materials":
         plan = json.loads(state.read_text())
         task = plan["revision"]["path"]
-        text, images, image_paths = proposal_materials(repo, head, task)
-        if not text:
+        snapshot = Path(tempfile.mkdtemp(prefix="proposal-", dir=work))
+        target, image_paths = proposal_materials(repo, head, task, snapshot)
+        if target is None:
             plan["action"] = "missing-instruction"
             state.write_text(json.dumps(plan))
             raise SystemExit(f"Missing or empty {task}/instruction.md")
         plan["revision"]["image_paths"] = image_paths
         state.write_text(json.dumps(plan))
-        (work / "proposal-images.json").write_text(json.dumps(images))
-        (work / "proposal.md").write_text(text)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            print(f"target={target}", file=stream)
     elif step == "format-feedback":
         result = None
         if os.environ["RUBRIC_OUTCOME"] == "success":
