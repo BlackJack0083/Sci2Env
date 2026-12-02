@@ -162,15 +162,25 @@ gpu_types = ["A100"]
 
 ### 本地评审与校准
 
-使用同一模型配置和 rubric 评审本地 Markdown 文件：
+提案审核从 `.github/llm-config.yml` 的 `proposal_review.model` 和 `llm_provider` 读取默认值。单次本地测试可用 `--model` 选择同一网关下的另一模型。Actions 手动重试只需要 PR 编号，与该 PR 的常规审核使用相同配置。
+
+**用 ECNU 测试。** 在仓库根目录的 Bash 或 zsh 执行下列命令。`read` 等待输入密钥，按回车后继续。将 `proposal.md` 替换为要测试的 Markdown 文件。
 
 ```sh
-uv run --locked python ci_checks/rubric_review.py proposal.md
-uv run --locked python -m tools.proposal_eval
+export SCI2ENV_MODEL_URL=https://chat.ecnu.edu.cn/open/api/v1/chat/completions
+export SCI2ENV_MODEL=ecnu-max
+read -rs SCI2ENV_MODEL_KEY
+export SCI2ENV_MODEL_KEY
+uv run --locked python ci_checks/rubric_review.py --model ecnu-max proposal.md
 uv run --locked python -m tools.proposal_eval --live
+unset SCI2ENV_MODEL_KEY
 ```
 
-第一条调用模型评审正文。后两条分别离线检查校准样例、用实际网关比对示范标签。
+首条 Python 命令输出本次评审 JSON。校准命令使用仓库自带的变星周期与开放式问题两个样例，逐题打印预期和实际档位，有偏差时返回非零。去掉 `--live` 可离线检查样例格式。若要同时查看作者匹配度与利益冲突披露，在提案 Markdown 中提供 `## Author Information` 章节。
+
+**在 GitHub 上联调。** 在测试仓库的 **Settings → Secrets and variables → Actions** 设置同名的两个 Variables（`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL`）和一个 Secret（`SCI2ENV_MODEL_KEY`）。提案工作流使用完整的 Chat Completions URL。新开一条只含模拟材料的任务 PR，例如 `tasks/physical-sciences/astronomy/demo/instruction.md`，或在 **Actions → Proposal review → Run workflow** 指定现有测试 PR 编号。已完成的同一版评审会复用；要测新一轮可更新该任务的 Markdown。要验证原生 review request，还需在对应学科的评审池中填入一名有仓库访问权、且与 PR 作者不同的评审人。
+
+在 PR 评论中核对模型建议、理由、作者匹配度、利益冲突披露、可展开的完整评审和模型名。科学结论决定分派或返修，作者匹配度和披露仅供人工参考。每轮保留独立记录，送审后可在 Reviewers 中看到请求。
 
 ## 本地复现
 

@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -213,6 +214,34 @@ def prepare(event, repo, number, head):
     return plan
 
 
+def format_feedback(result, revision, repo, branch):
+    """Render the TBS recommendation summary above the two independent rubric reports."""
+    grade = result["decision"]
+    badge = {"Strong Accept": "🟢", "Accept": "🟢", "Uncertain": "🟡",
+             "Reject": "🔴", "Strong Reject": "🔴"}[grade]
+    missing = "未能判定" if result.get("author_fit_review") else "未提供作者信息"
+    fit = {"Direct": "🟢 Direct", "Adjacent": "🟡 Adjacent", "Unrelated": "🔴 Unrelated"}
+    coi = {"None": "未披露利益冲突", "Disclosed": "ℹ️ 已披露利益冲突"}
+
+    def reason(key):
+        value = result.get(key)
+        return " — " + escape(value).replace("@", "@\u200b") if value and value.lower() != "none" else ""
+
+    details = [result["review"]]
+    if result.get("author_fit_review"):
+        details.append(result["author_fit_review"])
+    # Preserve the rubric's Markdown headings. Model output must not close the
+    # surrounding details block or mention additional GitHub users.
+    full = "\n\n".join(escape(report).replace("@", "@\u200b") for report in details)
+    server = os.getenv("GITHUB_SERVER_URL", "https://github.com")
+    rubric = f"{server}/{repo.removeprefix('repos/')}/blob/{branch}/rubrics/task-proposal.md"
+    return (f"**模型建议**　{badge} **{grade}**{reason('decision_reason')}\n\n"
+            f"**作者与任务的匹配度**　{fit.get(result.get('author_fit'), missing)}{reason('author_fit_reason')}\n\n"
+            f"**利益冲突披露**　{coi.get(result.get('coi'), missing)}{reason('coi_reason')}\n\n"
+            f"<details>\n<summary>完整评审</summary>\n\n{full}\n\n</details>\n\n"
+            f"模型 `{revision['judge']['model']}` · 提案版本 `{revision['head'][:12]}` · [评审标准]({rubric})")
+
+
 def publish(event, repo, number, head, plan, result):
     """Publish the scientific opinion, then request revision or assign a domain reviewer."""
     if not plan or not active_pr(event, repo, number, head):
@@ -237,19 +266,20 @@ def publish(event, repo, number, head, plan, result):
     if plan.get("action") == "review":
         if result is None:
             if "feedback-error" not in plan["seen"]:
-                post(endpoint, f"`{head}` 的文本评审未完成，请维护者查看工作流日志后重试。", {**revision, "state": "feedback-error"})
+                message = f"`{head}` 的文本评审未完成。维护者可在 Actions → Proposal review 中重试本 PR。"
+                if run_id := os.getenv("GITHUB_RUN_ID"):
+                    server = os.getenv("GITHUB_SERVER_URL", "https://github.com")
+                    message += f" [本次运行日志]({server}/{repo.removeprefix('repos/')}/actions/runs/{run_id})"
+                post(endpoint, message, {**revision, "state": "feedback-error"})
             return
-        answer = result["review"]
-        if result.get("author_fit_review"):
-            answer += "\n\n" + result["author_fit_review"]
-        body = "\n".join("    " + line for line in answer.splitlines())
+        body = format_feedback(result, revision, repo, event["repository"]["default_branch"])
         grade = result["decision"]
     if grade not in HUMAN_REVIEW_GRADES:
-        return post(endpoint, f"`{head}` · **{grade}**\n\n{body}\n\n@{plan['author']} "
+        return post(endpoint, f"{body}\n\n@{plan['author']} "
                     "请按上述意见修改任务目录中的提案 Markdown，并推送到本 PR。更新后会自动重审。",
                     {**revision, "state": "model-revision-requested", "grade": grade})
     if result is not None:
-        post(endpoint, f"`{head}` · **{grade}**\n\n{body}", {**revision, "state": "feedback", "grade": grade})
+        post(endpoint, body, {**revision, "state": "feedback", "grade": grade})
     candidates = reviewer_pool(task, plan["author"])
     if not candidates:
         return post(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")

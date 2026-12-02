@@ -90,6 +90,9 @@ jobs:
       group: scientific-pr-review-${{ needs.check-trigger.outputs.number }}
       queue: max
     env:
+      SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+      SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+      SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
       PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
       REVIEW_HEAD: ${{ needs.check-trigger.outputs.head }}
     steps:
@@ -107,9 +110,6 @@ jobs:
         id: round
         env:
           GH_TOKEN: ${{ github.token }}
-          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
-          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
-          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
         run: python3 .github/scripts/proposal_review.py prepare
 
       # 专家材料可能分布在多个 Markdown 文件中。从固定提交读出文本，
@@ -124,20 +124,21 @@ jobs:
         id: config
         if: steps.round.outputs.review == 'true'
         working-directory: ci_checks
-        env:
-          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
         run: |
-          python3 -c 'from rubric_review import review_model; print("secret=" + review_model()["api_key_secret"])' >> "$GITHUB_OUTPUT"
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          from rubric_review import review_model
+          config = review_model()
+          print("model=" + config["model"])
+          print("secret=" + config["api_key_secret"])
+          PY
 
       - name: Run rubric review
         id: rubric
         if: steps.round.outputs.review == 'true'
         env:
-          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
-          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
-          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+          MODEL: ${{ steps.config.outputs.model }}
           SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
-        run: python3 ci_checks/rubric_review.py "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
+        run: python3 ci_checks/rubric_review.py --model "$MODEL" "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
 
       # 按科学评审结论向作者发返修意见，或分派一名领域评审人。
       # 发布前再次核对 PR head，避免把旧版意见贴到新提交。

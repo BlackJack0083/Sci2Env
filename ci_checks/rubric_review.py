@@ -157,7 +157,14 @@ def assess(text):
     if author:
         context = "\n\n".join(filter(None, [extract_scientific_domain(review), extract_summary(review), author]))
         try:
-            result["author_fit_review"] = call_llm(AUTHOR_RUBRIC, context)
+            fit_review = call_llm(AUTHOR_RUBRIC, context)
+            if not fit_review:
+                raise ValueError("Empty author-fit response")
+            result.update(author_fit_review=fit_review,
+                          author_fit=_extract_labeled_line(fit_review, "Author-Fit"),
+                          author_fit_reason=_extract_labeled_line(fit_review, "Fit-Reason"),
+                          coi=_extract_labeled_line(fit_review, "COI"),
+                          coi_reason=_extract_labeled_line(fit_review, "COI-Reason"))
         except (ValueError, KeyError, OSError, TypeError, IndexError):
             result["author_fit_review"] = "作者匹配度评估未完成。"
     return result
@@ -166,5 +173,8 @@ def assess(text):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("proposal", type=Path)
+    parser.add_argument("--model", help="Use this model on the configured gateway for this run.")
     args = parser.parse_args()
+    if args.model:
+        os.environ["SCI2ENV_MODEL"] = args.model
     print(json.dumps(assess(args.proposal.read_text()), ensure_ascii=False))

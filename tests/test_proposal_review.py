@@ -440,11 +440,24 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertEqual(self.states()[-1], "submitted")
         self.assertEqual(self.model.call_count, 3)
 
+    def test_feedback_contains_two_advisory_signals_and_folded_report(self):
+        self.model.return_value = {
+            "decision": "Uncertain", "decision_reason": "Check sampling.", "review": "Full <details> text",
+            "author_fit": "Adjacent", "author_fit_reason": "Related field.", "coi": "Disclosed",
+            "coi_reason": "Vendor affiliation.", "author_fit_review": "Author-Fit: Adjacent"}
+        self.event("opened")
+        body = self.comments[1]["body"]
+        for expected in ("🟡 **Uncertain**", "Check sampling.", "Adjacent", "Related field.",
+                         "已披露利益冲突", "Vendor affiliation.", "<summary>完整评审</summary>",
+                         "Full &lt;details&gt; text", "lab-model", "/rubrics/task-proposal.md"):
+            self.assertIn(expected, body)
+        self.assertEqual(self.states()[-1], "submitted")
+
     def test_old_negative_feedback_releases_pending_reviewer(self):
         self.event("opened")
         self.sync()
-        self.comments[1]["body"] = self.comments[1]["body"].replace(', "grade": "Accept"', '').replace(
-            "**Accept**", "**Strong Reject**")
+        marker = self.comments[1]["body"].splitlines()[0].replace(', "grade": "Accept"', '')
+        self.comments[1]["body"] = f"{marker}\n### 提案科学评审意见\n\n`{self.head}` · **Strong Reject**\n\n旧版报告"
         self.event("created", "scientist", command=f"/approve {self.head}\nGood.")
         self.assertNotIn("approved", self.states())
         self.event("synchronize")
@@ -578,13 +591,16 @@ class ProposalEventsTest(unittest.TestCase):
 class ScientificReviewTest(unittest.TestCase):
     def test_scientific_review_is_blind_and_author_fit_is_advisory(self):
         text = "Scientific problem\n## Author Information\nExpert A\n## Grading\nMetric"
-        with patch("rubric_review.call_llm", side_effect=["**Decision:** Accept", "Adjacent"]) as call:
+        with patch("rubric_review.call_llm", side_effect=["**Decision:** Accept",
+                   "Author-Fit: Adjacent\nFit-Reason: Related.\nCOI: None\nCOI-Reason: none"]) as call:
             result = assess(text)
         self.assertEqual(result["decision"], "Accept")
         self.assertNotIn("Expert A", call.call_args_list[0].args[1])
         self.assertIn("Metric", call.call_args_list[0].args[1])
         self.assertIn("Expert A", call.call_args_list[1].args[1])
-        self.assertEqual(result["author_fit_review"], "Adjacent")
+        self.assertEqual(result["author_fit"], "Adjacent")
+        self.assertEqual(result["coi"], "None")
+        self.assertEqual(result["author_fit_reason"], "Related.")
 
     def test_invalid_verdict_cannot_be_published(self):
         with patch("rubric_review.call_llm", return_value="no verdict"), self.assertRaises(ValueError):
