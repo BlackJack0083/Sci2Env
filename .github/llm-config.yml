@@ -4,8 +4,7 @@
 # 填写 gateways.lab.base_url 和 proposal_review.model；需要认证时，将密钥保存为
 # 同名的 GitHub Actions Secret。线上审核读取默认分支的配置。
 #
-# harbor_hub、harbor_run、analyze 和 review 是为后续试跑与任务包评审保留的配置。
-# 对应工作流接入后，这些设置才会生效。
+# /review 读取 review；/run 读取 harbor_run 的模型和次数。Hub 上传及轨迹分析待接入。
 
 # ── 模型网关 ──
 # llm_provider 的值对应下列网关名称。base_url 填 API 根地址，提案审核会追加

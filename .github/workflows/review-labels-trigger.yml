@@ -1,0 +1,23 @@
+name: Review Labels Trigger
+
+# fork PR 上 review 事件只有只读权限。把 PR 编号交给默认分支上的作业；
+# 评审人的身份、提交和结论由后者从 GitHub 原生 review 记录重新读取。
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+jobs:
+  capture-context:
+    if: github.event.action == 'dismissed' || github.event.review.state == 'approved' || github.event.review.state == 'changes_requested'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Save PR number
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: echo "$PR" > pr-number
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-context
+          path: pr-number
+          retention-days: 1

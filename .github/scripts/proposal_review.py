@@ -12,6 +12,8 @@ from urllib.parse import quote
 
 import yaml
 
+from pick_reviewer import candidates as role_candidates, least_loaded
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci_checks"))
 from rubric_review import assess, judge_identity, review_model
 
@@ -63,11 +65,7 @@ def reviewer_pool(task, author):
         pools = {key.casefold(): value for key, value in legacy_fields.items()}
         names = pools.get(field, pools.get("*", [])) if pools else legacy_names
         return sorted({name.lower() for name in names} - {author})
-    for names in (REVIEWER_POOL["reviewers_by_field"].get(field, []), REVIEWER_POOL["reviewers_domain_backup"]):
-        eligible = {name.lower() for name in names} - {author}
-        if eligible:
-            return sorted(eligible)
-    return []
+    return role_candidates(REVIEWER_POOL, "domain", field, [author])
 
 
 def decision_ref(record):
@@ -226,7 +224,7 @@ def process(event, repo, emit=post, pinned_head=None):
     if not candidates:
         return emit(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")
     previous = next((r["reviewer"] for r in reversed(log) if r["state"] == "submitted"), None)
-    reviewer = previous if previous in candidates else candidates[(number - 1) % len(candidates)]
+    reviewer = previous if previous in candidates else least_loaded(repo.removeprefix("repos/"), candidates)
     round_number = 1 + sum(r["state"] == "submitted" and r.get("head") == head for r in log)
     submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": round_number}
     ref = decision_ref(submitted)

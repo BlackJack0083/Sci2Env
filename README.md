@@ -13,7 +13,7 @@ PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后
 
 ### 维护者配置
 
-- [评审人名单](.github/reviewer-pool.yml) 按征集表的 8 个一级大类分组，列出 50 个二级学科。中文注释对应原名，英文键用于任务路径和 Node 2 分派。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，使用 `reviewers_domain_backup`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
+- [评审人名单](.github/reviewer-pool.yml) 按征集表的 8 个一级大类分组，列出 50 个二级学科。中文注释对应原名，英文键用于任务路径和 Node 2 分派。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，依次尝试 `reviewers_domain_backup` 和 `reviewers_technical`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
 - [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。在 `gateways.lab.base_url` 填写实验室网关的 API 根地址，在 `proposal_review.model` 填写实际部署的模型。选择其他兼容网关时，填 `proposal_review.llm_provider` 并配置该网关条目指定的 Actions Secret。当前 Node 1 使用 Chat Completions。旧版完整端点覆盖 `SCI2ENV_MODEL_URL` 配合 `SCI2ENV_MODEL_KEY` 优先使用；`SCI2ENV_MODEL` 和 `SCI2ENV_MODEL_REVISION` 仍可覆盖模型名和部署版本。线上工作流从默认分支读取这两份 YAML。
 - [判分负例试验提示词](.github/hack-trial-prompt.md) 供 Node 4 验证已知错误的科学输出是否得到预期扣分。目前可由评审人手动使用，自动 rollout 待接入。
 
@@ -46,15 +46,15 @@ tasks/earth-sciences/geography/river-cutoff-catalogue/
 | /task-proposal | 按提交读取提案 Markdown，按 TBS rubric 发布科学意见 | 真实网关联调 |
 | /proposal-review | 科学意见发布后分派、人工裁决、意见与送审版本关联、同 PR 返修 | 真实评审名单及现场联调 |
 | /proposal-implement | 同一 PR 静态检查，获批任务包写回后的 CPU Docker 构建及 Harbor Oracle/Nop | 实现 Agent 自动生成并写回任务包 |
-| /pr-review | 验证报告回写原 PR，GitHub 原生人工 review | 评审命令、Agent 评审、模型试跑、双审合并门禁与版本登记 |
+| /pr-review | 当前提交的验证报告、实现 Agent 评审、普通模型试跑、领域和技术并审、终审、验收 Check | 真实名单和模型联调、环境版本登记 |
 
-后两个斜线命令为预留入口。提案批准只记录科学提案的裁决。PR 上的独立 execution-checks 显示具体版本的运行验证结果。
+表格中的名称表示业务阶段。任务包人工验收由验证结果和 GitHub review 事件驱动；实际可输入的命令见下文。提案批准只记录科学提案的裁决。PR 上的独立 execution-checks 显示具体版本的运行验证结果。
 
 PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 [提案审核 workflow](.github/workflows/proposal-review.yml) 调用。任务包的 Shell 静态检查位于 [`ci_checks/`](ci_checks)，供研究人员手动校准审核 Agent 的工具位于 [`tools/`](tools)。
 
 ## 借鉴 Terminal-Bench-Science
 
-上游基线为 [3a89611](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c)。八份原样引入的检查脚本和上游许可证见 [ci_checks](ci_checks)。项目启用独立 verifier 镜像，此要求在任务实现阶段检查。
+上游基线为 [3a89611](https://github.com/harbor-framework/terminal-bench-science/tree/3a8961189e61996815243931bccbdfe044951c1c)。八份原样引入的静态检查见 [ci_checks](ci_checks)，上游许可证见 [LICENSE.tbs](LICENSE.tbs)。项目启用独立 verifier 镜像，此要求在任务实现阶段检查。
 
 | 上游文件 | Sci2Env 的处理 |
 | --- | --- |
@@ -62,10 +62,10 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 | `ci_checks/check-dockerfile-platform.sh`、`check-nproc.sh` | 原样使用，检查硬编码的基础镜像架构和任务脚本中无约束的 nproc |
 | `rubrics/task-proposal.md`、`rubrics/author-fit.md` | 提案审核沿用上游 task-proposal.md 和 author-fit.md。实现评审属于后续验收 |
 | `proposal-review.yml`、`approve-proposal.yml`、`decline-proposal.yml` | 保留人工决定、回写记录的做法。上游监听 Discussion，本仓库通过 PR 事件、自动分派和评审人评论串联 |
-| `.github/reviewer-pool.yml` | 复用上游五个池字段。Node 2 使用学科与领域后备名单。技术评审、终审与基础设施负责人预留给后续工作流 |
-| `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。Harbor 试跑和 Hub 上传仍待接入 |
-| [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。目前尚无试跑 workflow 调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 是提案审核支持的网关，上游组合 Action 尚未定义它的路由。 |
-| `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 前两项已接入只读 CPU Docker 验证和 PR 报告。模型试跑待接入 |
+| `.github/reviewer-pool.yml` | 复用上游五个池字段。提案与任务包共用学科、领域后备和技术池，终审使用独立名单 |
+| `.github/llm-config.yml` | 复用网关、`harbor_run`、`analyze`、`review` 等配置。Node 1 读取 `proposal_review` 与 `gateways`。实现审查读取 review，普通试跑读取 harbor_run；Hub 上传待接入 |
+| [`.github/actions/gateway-env/`](.github/actions/gateway-env) | Harbor 工作流可复用的组合 Action。根据网关、Agent 和模型准备 SDK 环境变量及 Harbor 启动参数。实现审查与普通试跑均调用它。提案审核直接请求 Chat Completions，按步骤注入所选密钥。`lab` 的 Chat Completions 路由使用 terminus-2 和同一个临时凭证代理。 |
+| `validate-task-auto.yml`、`validate-task-report.yml`、`run-trials.yml`、`run-cheat-trials.yml` | 已接入 CPU Docker 验证、PR 报告和显式普通试跑 |
 | `check-binary-reward.sh` | 保留科研任务定义连续或分项 reward 的空间，暂不启用二元得分限制 |
 
 ### 任务包写回与运行验证
@@ -78,6 +78,29 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 4. 目前可由有权限的人将实现提交推到该 PR 分支。接入实现 Agent 时，可用具有分支写权限的 GitHub App 推送，继续走同一入口。GitHub 对工作流使用内置 `GITHUB_TOKEN` 更新 PR 产生的后续运行要求人工放行。[GitHub 触发规则](https://docs.github.com/en/actions/concepts/security/github_token)
 
 专家的参考解法是提案材料。hint 的来源、内容以及是否用于模型试跑仍待讨论。
+
+### 任务包人工评审和终审
+
+维护者在 [.github/reviewer-pool.yml](.github/reviewer-pool.yml) 配置实际 GitHub 用户名。领域、技术、终审分别需要能接受该仓库 review request 的不同人员，PR 作者会被排除。提案阶段的负责人可以在任务包阶段再次担任领域评审。领域池排除不合适人选后为空时，依次尝试领域后备池和技术池。分派优先选待审任务少的人，计算开放 PR 上的原生 review request 和仍在等待提案裁决的分派记录。相同负载按用户名排序。
+
+1. 提案已批准、PR 转为 Ready、当前 head 的 CPU 包验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
+2. 两人分别使用 GitHub 原生 **Approve** 或 **Request changes**。标签显示各角色决定和当前等候方。两人批准同一提交后才邀请终审人；终审通过后，`scientific-pr-review` Check 成功。维护者决定合并。若要强制限制合并，在适用的 GitHub ruleset 中要求该 Check；应用到整个仓库前需考虑不走任务验收的基础设施 PR。
+3. 专家在原 PR 返修并写回后，按新提交重新验证和收集批准。撤销审批、换人、迟到的事件或重复运行时，默认分支上的工作流都会从 GitHub 重新读取本提交的原生 review。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login`；单独 `/reassign` 为本提交尚未作出决定的并行角色换人。点名的接替者须在对应池中。
+
+[checks-passed.yml](.github/workflows/checks-passed.yml) 承担上游 checks-passed、review-labels 和 reassign-reviewer 的分派及状态更新职责。[review-labels-trigger.yml](.github/workflows/review-labels-trigger.yml) 从只读 review 事件传递 PR 编号。[pick_reviewer.py](.github/scripts/pick_reviewer.py) 和 [slot_marker.py](.github/scripts/slot_marker.py) 源自 TBS。Sci2Env 直接使用已有的提案批准记录和 execution-checks，后者覆盖静态检查和 Oracle/Nop。机器人标记限定为可信评论；此仓库没有上游的旧式角色记录迁移需求。
+
+### Agent 怎么参与验收
+
+在同一条 PR 中，具有仓库写权限的维护者可单独评论以下命令。[review.yml](.github/workflows/review.yml) 从默认分支读取配置，固定受评提交；模型结果作为参考意见，人工审批独立进行。
+
+| 命令 | 输入与行为 | 在哪里配置 |
+| --- | --- | --- |
+| `/review` | 提案已批准且含任务包配置。Harbor 在独立评审环境中读取任务包，按 rubric 输出逐项 pass、fail 或 not_applicable，并附理由。 | `review.agent`、`review.model`、`review.llm_provider`、可选 `review.kwargs` |
+| `/run` | 当前提交已通过 CPU Docker 验证。对每个启用的模型运行配置的次数，回写各次实际 reward。含自定义 Compose 的试跑等待专用 runner。 | `harbor_run.agents[].run`、`harbor_run.trials`；普通试跑使用 TBS 的临时 key proxy，支持 direct 及使用 terminus-2 的 OpenAI 兼容网关 |
+
+配置文件为 [.github/llm-config.yml](.github/llm-config.yml)。将模型名改为账号已开通的部署，并在 GitHub Actions Secrets 中设置对应凭证。例如 direct 的 codex 用 `OPENAI_API_KEY`，claude-code 用 `ANTHROPIC_API_KEY`。实验室、Moonshot 等 Chat Completions 网关可以配置 `agent: terminus-2`、`model: openai/<部署名>` 和对应的 `llm_provider`，代理从该网关的 `base_url` 和 `api_key_secret` 取配置。现有模型条目是配置示例，一次 `/run` 会启动所有标记为 `run: true` 的组合。普通试跑不注入 hint。带提示试跑是否开设、提示如何提供，仍待讨论。
+
+[实现 rubric](rubrics/task-implementation.toml) 保留 TBS 的科学性、可解性、可重复性、判分与隔离等检查。学科以 Sci2Env 的任务路径为准；专家 Markdown 可以提供解法、难度与判分说明；资源按任务需要判断；允许科学任务分项给分；CTRF 可选。没有要求上游的 Hub 命名、统一八小时时限或 hint 格式。
 
 ### 本地评审与校准
 

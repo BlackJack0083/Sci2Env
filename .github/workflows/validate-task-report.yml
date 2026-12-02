@@ -15,6 +15,9 @@ permissions:
 
 jobs:
   report:
+    outputs:
+      number: ${{ steps.resolve.outputs.number }}
+      current: ${{ steps.render.outputs.current }}
     if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
     concurrency:
@@ -105,3 +108,16 @@ jobs:
       - name: Post execution check on the tested commit
         if: steps.render.outputs.current == 'true' && steps.resolve.outputs.mode == 'docker'
         run: bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json
+
+  reviewers:
+    needs: report
+    if: needs.report.outputs.current == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: write
+    uses: ./.github/workflows/checks-passed.yml
+    with:
+      pr_number: ${{ needs.report.outputs.number }}
