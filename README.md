@@ -72,7 +72,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由 
 
 专家提交材料后，人工评审只更新提案裁决和标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
 
-1. [包检查工作流](.github/workflows/check-pr.yml) 先检查目录和八项静态规则，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才启动运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
+1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 仍与批准版本一致，才检查必需文件并执行八项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
 2. CPU Docker 任务在一次性 GitHub runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU、TPU 和其他后端在报告中标为需要专用 runner。
 3. [报告工作流](.github/workflows/validate-task-report.yml) 获取 GitHub 记录的步骤结果，核对 PR 当前提交，更新原 PR 中的验证报告和受检提交的 Check。需要重试同一写回时，用 Actions 的 **Re-run all jobs**。
 4. 目前可由有权限的人将实现提交推到该 PR 分支。接入实现 Agent 时，可用具有分支写权限的 GitHub App 推送，继续走同一入口。GitHub 对工作流使用内置 `GITHUB_TOKEN` 更新 PR 产生的后续运行要求人工放行。[GitHub 触发规则](https://docs.github.com/en/actions/concepts/security/github_token)
@@ -100,7 +100,7 @@ uv sync --locked
 uv run --locked python -m unittest discover -s tests
 ```
 
-[PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。变更涉及三个构建配置文件之一，或任务已有 `task.toml` 时，工作流先校验任务包必需文件，再把目录传给八个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
+[PR 工作流](.github/workflows/check-pr.yml) 直接从 Git diff 识别任务目录。纯提案只校验原稿和目录。获批提案收到实现写回时，工作流先校验任务包必需文件，再把目录传给八个 Shell 检查。在本地复现某一项时，把输出的目录作为参数，例如：
 
 ```sh
 bash ci_checks/check-separate-verifier.sh tasks/mathematical-and-physical-sciences/astronomy/orbit

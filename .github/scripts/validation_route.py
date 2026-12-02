@@ -25,7 +25,7 @@ def runtime_file(path, task):
 
 
 def route(repo, pr, before, head, branch):
-    """Classify one synchronized PR revision after its static checks pass."""
+    """Classify one synchronized PR revision before checking the package and starting a runner."""
     info = api(f"{repo}/pulls/{pr}")
     if (info["state"] != "open" or info["head"]["sha"] != head or info["base"]["ref"] != branch):
         return {}
@@ -50,7 +50,8 @@ def route(repo, pr, before, head, branch):
     entries = api(f"{repo}/contents/{task}?ref={head}")
     config = next((e for e in entries if e["name"] == "task.toml" and e["type"] == "file"), None)
     if not config:
-        return {}
+        # Route incomplete write-backs to the required-files check for a precise error.
+        return {"task": task, "backend": "docker"}
     blob = api(f"{repo}/git/blobs/{config['sha']}")
     cfg = tomllib.loads(base64.b64decode(blob["content"]).decode())
     for env in (cfg.get("environment", {}), cfg.get("verifier", {}).get("environment", {})):

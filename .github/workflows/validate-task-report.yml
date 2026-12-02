@@ -41,10 +41,10 @@ jobs:
           [[ $(jq -r '.run_attempt' <<< "$run") == "$ATTEMPT" ]] || exit 0
           gh api "$repo/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" > jobs.json
           mode=$(jq -r '
-            if any(.jobs[]; .name == "Task validation" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
-            then "docker"
-            elif any(.jobs[] | .steps[]?; .name == "Resource-specific runner required" and .conclusion == "success")
-            then "manual" else empty end' jobs.json)
+            if any(.jobs[] | .steps[]?; .name == "Resource-specific runner required" and .conclusion == "success")
+            then "manual"
+            elif any(.jobs[]; .name == "Task validation" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
+            then "docker" else empty end' jobs.json)
           [[ -n "$mode" ]] || exit 0
           pr=$(gh api -X GET "$repo/pulls" -f state=open -f base="$DEFAULT_BRANCH" -f head="$FORK:$BRANCH" |
             jq -r --arg sha "$HEAD_SHA" --argjson fork "$FORK_ID" \
@@ -90,6 +90,9 @@ jobs:
           python3 base/.github/scripts/render_validation_comment.py --results-dir results --tasks "$tasks" --manual "$manual" \
             --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --head-sha "$HEAD_SHA" --footer "Task package validation." \
             --out comment.md --conclusions-out conclusions.json
+          if jq -e 'any(.jobs[] | .steps[]?; (.name == "Check required task package files" or .name == "Run task package static checks") and .conclusion == "failure")' jobs.json >/dev/null; then
+            echo '任务包完整性或静态检查失败。具体文件和检查项见本次 Actions 日志。' >> comment.md
+          fi
           current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
           [[ "$current" == "$HEAD_SHA" ]] && echo "current=true" >> "$GITHUB_OUTPUT"
           exit 0

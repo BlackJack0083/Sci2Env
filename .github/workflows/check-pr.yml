@@ -22,8 +22,7 @@ jobs:
         run: |
           uv run --locked python -m unittest discover -s tests
           uv run --locked python -m unittest discover -s .github/scripts/tests
-      # Experts submit instructions and attachments before a runnable package exists.
-      # Only export a directory for shell checks once package configuration is present.
+      # 专家可以在提案里附上部分实现。此处只定位任务、校验原稿。
       - name: Detect and validate the changed task directory
         id: package
         env:
@@ -33,7 +32,6 @@ jobs:
           slug='[a-z0-9]+(-[a-z0-9]+)*'
           pattern="^(tasks/$slug/$slug/$slug)/(.+)$"
           task_dir=''
-          package=false
           while IFS= read -r -d '' file; do
             case "$file" in tasks/README.md|tasks/dataset.toml) continue ;; esac
             if ! [[ "$file" =~ $pattern ]]; then
@@ -46,9 +44,6 @@ jobs:
               exit 1
             fi
             task_dir=$dir
-            case "${file#"$dir"/}" in
-              task.toml|environment/Dockerfile|tests/Dockerfile) package=true ;;
-            esac
           done < "$RUNNER_TEMP/task-files"
           [[ -n "$task_dir" ]] || exit 0
 
@@ -56,62 +51,7 @@ jobs:
             echo "::error::Missing or empty instruction.md in $task_dir"
             exit 1
           fi
-          [[ "$package" == true || -f "$task_dir/task.toml" ]] || exit 0
-
-          if [[ -n "$(find "$task_dir" -type l -print -quit)" ]]; then
-            echo "::error::Package contains a symbolic link in $task_dir"
-            exit 1
-          fi
-          for file in task.toml instruction.md environment/Dockerfile tests/Dockerfile tests/test.sh solution/solve.sh; do
-            if [[ ! -f "$task_dir/$file" ]]; then
-              echo "::error::Missing $task_dir/$file"
-              exit 1
-            fi
-          done
           echo "task_dir=$task_dir" >> "$GITHUB_OUTPUT"
-
-      # Read the checks from the PR base and apply them to the proposed task.
-      - name: Check out package checks
-        if: steps.package.outputs.task_dir != ''
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: trusted-checks
-          sparse-checkout: ci_checks
-          persist-credentials: false
-
-      - name: Run task package static checks
-        if: steps.package.outputs.task_dir != ''
-        env:
-          TASK_DIR: ${{ steps.package.outputs.task_dir }}
-          PYTHONSAFEPATH: "1"
-        run: |
-          # The TOML checks call python3. Use the environment prepared by uv.
-          export PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH"
-          checks=(
-            check-separate-verifier.sh
-            check-dockerfile-platform.sh
-            check-nproc.sh
-            check-dockerfile-references.sh
-            check-compose-host-binds.sh
-            check-verifier-tooling-baked.sh
-            check-trial-network-fetch.sh
-            check-pip-pinning.sh
-          )
-
-          # Run every check so the author can fix all failures in one revision.
-          failed=0
-          for check in "${checks[@]}"; do
-            echo "::group::$check"
-            if bash "trusted-checks/ci_checks/$check" "$TASK_DIR"; then
-              echo "- PASS $check" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "- FAIL $check" >> "$GITHUB_STEP_SUMMARY"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          exit "$failed"
 
   route:
     needs: check
@@ -122,13 +62,14 @@ jobs:
       pull-requests: read
     outputs:
       task: ${{ steps.route.outputs.task }}
+      backend: ${{ steps.route.outputs.backend }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - name: Select approved CPU package
+      - name: Select implementation write-back
         id: route
         env:
           GH_TOKEN: ${{ github.token }}
@@ -140,12 +81,9 @@ jobs:
           selected=$(uv run --locked --python 3.12 python .github/scripts/validation_route.py \
             --repo "$GITHUB_REPOSITORY" --pr "$PR" --before "$BEFORE" --head "$HEAD_SHA" --branch "$GITHUB_BASE_REF")
           echo "backend=$(jq -r '.backend // empty' <<< "$selected")" >> "$GITHUB_OUTPUT"
-          if jq -e --arg package "$PACKAGE" '.backend == "docker" and .task == $package' <<< "$selected" >/dev/null; then
+          if jq -e --arg package "$PACKAGE" '.task == $package' <<< "$selected" >/dev/null; then
             echo "task=$PACKAGE" >> "$GITHUB_OUTPUT"
           fi
-      - name: Resource-specific runner required
-        if: steps.route.outputs.backend == 'manual'
-        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
 
   validation:
     name: Task validation
@@ -171,16 +109,66 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
+      - name: Check required task package files
+        run: |
+          if [[ -n "$(find "pr/$TASK" -type l -print -quit)" ]]; then
+            echo "::error::Package contains a symbolic link in pr/$TASK"
+            exit 1
+          fi
+          for file in task.toml instruction.md environment/Dockerfile tests/Dockerfile tests/test.sh solution/solve.sh; do
+            if [[ ! -f "pr/$TASK/$file" ]]; then
+              echo "::error::Missing pr/$TASK/$file"
+              exit 1
+            fi
+          done
+      - name: Run task package static checks
+        env:
+          PYTHONSAFEPATH: "1"
+        run: |
+          uv sync --project base --locked --python 3.12
+          export PATH="$GITHUB_WORKSPACE/base/.venv/bin:$PATH"
+          checks=(
+            check-separate-verifier.sh
+            check-dockerfile-platform.sh
+            check-nproc.sh
+            check-dockerfile-references.sh
+            check-compose-host-binds.sh
+            check-verifier-tooling-baked.sh
+            check-trial-network-fetch.sh
+            check-pip-pinning.sh
+          )
+
+          # Run every check so the author can fix all failures in one revision.
+          failed=0
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            if bash "base/ci_checks/$check" "pr/$TASK"; then
+              echo "- PASS $check" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- FAIL $check" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Resource-specific runner required
+        if: needs.route.outputs.backend == 'manual'
+        run: echo "This package requires a configured backend or accelerator." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install Harbor
+        if: needs.route.outputs.backend == 'docker'
         run: uv tool install --python 3.12 'harbor==0.27.0'
       - name: Similarity
+        if: needs.route.outputs.backend == 'docker'
         run: uv run --no-project --python 3.12 --with scikit-learn==1.6.1 python base/ci_checks/check-similarity.py "pr/$TASK" base/tasks
       - name: Docker build
+        if: needs.route.outputs.backend == 'docker'
         id: build
         run: |
           python3 base/.github/scripts/retry_docker_build.py --tag sci2env-solver --context "pr/$TASK/environment"
           python3 base/.github/scripts/retry_docker_build.py --tag sci2env-verifier --context "pr/$TASK/tests"
       - name: Oracle
+        if: needs.route.outputs.backend == 'docker'
         run: |
           harbor run -p "pr/$TASK" --agent oracle --env docker --force-build -o trials --job-name oracle
           jq -es 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == 1)' trials/oracle/*/result.json
