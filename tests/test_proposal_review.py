@@ -5,6 +5,7 @@ from pathlib import Path
 import base64
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,11 @@ from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 
-from proposal_review import close_declined, main, prepare, proposal_markdown, publish, record_decision, records, sync_labels
+import yaml
+
+import proposal_review
+from proposal_review import (HUMAN_REVIEW_GRADES, assignment_comment, close_declined, main, post,
+                             prepare, proposal_markdown, reconcile, record_decision, records, review_report)
 from rubric_review import assess, review_model
 
 
@@ -142,7 +147,48 @@ class ProposalEventsTest(unittest.TestCase):
         finally:
             if change_head:
                 self.head = "f" * 40
-            publish(event, repo, 1, head, plan, result)
+            report = review_report(event, repo, 1, head, plan, result)
+            if report:
+                grade, body = report
+                endpoint = f"{repo}/issues/1/comments"
+                if body:
+                    post(endpoint, body)
+                if grade in HUMAN_REVIEW_GRADES:
+                    if assignment := assignment_comment(repo, plan):
+                        post(endpoint, assignment)
+                else:
+                    self.notify_revision(plan, grade)
+
+    def workflow_shell(self, name, work, **env):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/proposal-review.yml"
+        steps = yaml.safe_load(workflow.read_text())["jobs"]["review"]["steps"]
+        script = next(step["run"] for step in steps if step.get("name") == name)
+        # Run the workflow's actual Bash. Only GitHub transport is substituted.
+        gh = """
+gh() {
+  if [[ $1 == api && $2 == "$PULL" ]]; then echo "$CURRENT"; return; fi
+  if [[ $1 == api && $2 == "$PULL/requested_reviewers" ]]; then
+    [[ $3 == -X && $4 == POST && $5 == -f && $6 == "reviewers[]=$REVIEWER" ]] || return 2
+    echo "$REVIEWER" > "$RUNNER_TEMP/request"
+    return
+  fi
+  [[ $1 == pr && $2 == comment && $3 == 1 && $6 == --body-file ]] || return 2
+  cat "$7" > "$RUNNER_TEMP/comment"
+}
+"""
+        subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", gh + script], check=True,
+                       env={**os.environ,
+                            "RUNNER_TEMP": str(work), "PR_NUMBER": "1", "PULL": "repos/example/science/pulls/1",
+                            "GITHUB_REPOSITORY": "example/science", "DEFAULT_BRANCH": "main",
+                            "REVIEW_HEAD": self.head, "CURRENT": self.head + ":main", **env})
+
+    def notify_revision(self, plan, grade):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            record = {**plan["revision"], "state": "model-revision-requested", "grade": grade}
+            self.workflow_shell("Notify the proposal author to revise", root, GRADE=grade, AUTHOR=plan["author"],
+                                MARKER=f"<!-- sci2env-proposal {json.dumps(record)} -->")
+            post("repos/example/science/issues/1/comments", (root / "comment").read_text())
 
     def expected_markdown(self):
         return (self.text + "\n\n## environment/env_requirements.md\n\nPython 3.12"
@@ -152,7 +198,10 @@ class ProposalEventsTest(unittest.TestCase):
         return [r["state"] for r in records(self.comments)]
 
     def sync(self, head=None):
-        sync_labels({"repository": {"default_branch": "main"}}, "repos/example/science", 1, head or self.head)
+        repo = "repos/example/science"
+        reviewer = reconcile({"repository": {"default_branch": "main"}}, repo, 1, head or self.head)
+        if reviewer:
+            proposal_review.api(f"{repo}/pulls/1/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={reviewer}")
 
     def test_workflow_commands_exchange_files_and_reject_a_duplicate_decision(self):
         repo = {"default_branch": "main", "private": True}
@@ -175,8 +224,18 @@ class ProposalEventsTest(unittest.TestCase):
             step("materials")
             self.assertEqual((root / "proposal.md").read_text(), self.expected_markdown())
             (root / "proposal-result.json").write_text(json.dumps({"decision": "Accept", "review": "Good"}))
-            step("publish")
-            step("labels")
+            step("format-feedback")
+            self.assertIn("grade=Accept", output.read_text())
+            self.workflow_shell("Post rubric review comment", root, CURRENT="other:main")
+            self.assertFalse((root / "comment").exists())
+            self.workflow_shell("Post rubric review comment", root)
+            post("repos/example/science/issues/1/comments", (root / "comment").read_text())
+            step("assignment")
+            post("repos/example/science/issues/1/comments", (root / "proposal-assignment.md").read_text())
+            step("reconcile")
+            self.assertIn("reviewer=scientist", output.read_text())
+            self.workflow_shell("Request domain reviewer on GitHub", root, REVIEWER="scientist")
+            self.requests.add((root / "request").read_text().strip())
             self.assertEqual(self.requests, {"scientist"})
 
             event_file.write_text(json.dumps({"repository": repo, "issue": {"number": 1}, "comment": {
@@ -409,6 +468,11 @@ class ProposalEventsTest(unittest.TestCase):
         self.event("synchronize")
         self.assertNotIn("submitted", self.states())
         self.assertIn("缺少独立评审人", self.comments[-1]["body"])
+        self.assertEqual(self.states().count("reviewer-unavailable"), 1)
+        os.environ["SCI2ENV_REVIEWERS_BY_FIELD"] = '{"astronomy":["scientist"]}'
+        self.event("synchronize")
+        self.assertEqual(self.states()[-1], "submitted")
+        self.model.assert_called_once()
 
     def test_empty_expert_draft_cannot_submit(self):
         self.text = " "
@@ -427,7 +491,7 @@ class ProposalEventsTest(unittest.TestCase):
                 self.assertEqual(self.states()[-1], "model-revision-requested")
                 self.assertFalse(self.requests)
                 self.assertIn("@author", self.comments[-1]["body"])
-                self.assertIn("Missing verification criteria", self.comments[-1]["body"])
+                self.assertIn("Missing verification criteria", self.comments[-2]["body"])
                 count = len(self.comments)
                 self.event("synchronize")
                 self.assertEqual(len(self.comments), count)
@@ -458,6 +522,8 @@ class ProposalEventsTest(unittest.TestCase):
         self.sync()
         marker = self.comments[1]["body"].splitlines()[0].replace(', "grade": "Accept"', '')
         self.comments[1]["body"] = f"{marker}\n### 提案科学评审意见\n\n`{self.head}` · **Strong Reject**\n\n旧版报告"
+        self.sync()
+        self.assertFalse(self.requests)
         self.event("created", "scientist", command=f"/approve {self.head}\nGood.")
         self.assertNotIn("approved", self.states())
         self.event("synchronize")
@@ -465,6 +531,22 @@ class ProposalEventsTest(unittest.TestCase):
         self.assertEqual(self.states()[-1], "model-revision-requested")
         self.assertFalse(self.requests)
         self.model.assert_called_once()
+
+    def test_retry_after_feedback_repairs_only_missing_notification_or_assignment(self):
+        for grade in ("Reject", "Accept"):
+            with self.subTest(grade=grade):
+                self.comments.clear()
+                self.head = ("b" if grade == "Accept" else "c") * 40
+                event = {"repository": {"default_branch": "main", "private": True}}
+                repo = "repos/example/science"
+                plan = prepare(event, repo, 1, self.head)
+                _, body = review_report(event, repo, 1, self.head, plan, {"decision": grade, "review": "Report"})
+                post(f"{repo}/issues/1/comments", body)
+                self.event("synchronize")
+                self.event("synchronize")
+                target = "submitted" if grade == "Accept" else "model-revision-requested"
+                self.assertEqual(self.states(), ["registered", "feedback", target])
+                self.model.assert_not_called()
 
     def test_close_requires_matching_current_decline_and_can_retry(self):
         repo = "repos/example/science"

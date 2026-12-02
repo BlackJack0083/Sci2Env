@@ -59,7 +59,7 @@ def records(comments):
             yield {**record, "posted_at": comment["created_at"]}
 
 
-def post(endpoint, message, record=None):
+def comment_body(message, record=None):
     """Render the public comment and preserve the machine-readable version marker."""
     headings = {"feedback": "提案科学评审意见",
                 "model-revision-requested": "提案初审需要返修",
@@ -68,7 +68,11 @@ def post(endpoint, message, record=None):
         message = f"### {headings[record['state']]}\n\n{message}"
     if record is not None:
         message = f"{MARKER}{json.dumps(record)} -->\n{message}"
-    api(endpoint, "-f", f"body={message}")
+    return message
+
+
+def post(endpoint, message, record=None):
+    api(endpoint, "-f", "body=" + comment_body(message, record))
 
 
 def reviewer_pool(task, author):
@@ -242,8 +246,8 @@ def format_feedback(result, revision, repo, branch):
             f"模型 `{revision['judge']['model']}` · 提案版本 `{revision['head'][:12]}` · [评审标准]({rubric})")
 
 
-def publish(event, repo, number, head, plan, result):
-    """Publish the scientific opinion, then request revision or assign a domain reviewer."""
+def review_report(event, repo, number, head, plan, result):
+    """Register the round and prepare a comment for a new result, or reuse its saved grade."""
     if not plan or not active_pr(event, repo, number, head):
         return
     endpoint = f"{repo}/issues/{number}/comments"
@@ -261,34 +265,37 @@ def publish(event, repo, number, head, plan, result):
         if "pending-model" not in plan["seen"]:
             post(endpoint, "模型未获授权或配置不全，请维护者检查后重跑。", {**revision, "state": "pending-model"})
         return
-    grade = plan["grade"]
-    body = "请参阅本轮已发布的科学评审意见。"
-    if plan.get("action") == "review":
-        if result is None:
-            if "feedback-error" not in plan["seen"]:
-                message = f"`{head}` 的文本评审未完成。维护者可在 Actions → Proposal review 中重试本 PR。"
-                if run_id := os.getenv("GITHUB_RUN_ID"):
-                    server = os.getenv("GITHUB_SERVER_URL", "https://github.com")
-                    message += f" [本次运行日志]({server}/{repo.removeprefix('repos/')}/actions/runs/{run_id})"
-                post(endpoint, message, {**revision, "state": "feedback-error"})
-            return
-        body = format_feedback(result, revision, repo, event["repository"]["default_branch"])
-        grade = result["decision"]
-    if grade not in HUMAN_REVIEW_GRADES:
-        return post(endpoint, f"{body}\n\n@{plan['author']} "
-                    "请按上述意见修改任务目录中的提案 Markdown，并推送到本 PR。更新后会自动重审。",
-                    {**revision, "state": "model-revision-requested", "grade": grade})
-    if result is not None:
-        post(endpoint, body, {**revision, "state": "feedback", "grade": grade})
+    if plan.get("action") != "review":
+        return plan["grade"], None
+    if result is None:
+        if "feedback-error" not in plan["seen"]:
+            message = f"`{head}` 的文本评审未完成。维护者可在 Actions → Proposal review 中重试本 PR。"
+            if run_id := os.getenv("GITHUB_RUN_ID"):
+                server = os.getenv("GITHUB_SERVER_URL", "https://github.com")
+                message += f" [本次运行日志]({server}/{repo.removeprefix('repos/')}/actions/runs/{run_id})"
+            post(endpoint, message, {**revision, "state": "feedback-error"})
+        return
+    grade = result["decision"]
+    body = format_feedback(result, revision, repo, event["repository"]["default_branch"])
+    return grade, comment_body(body, {**revision, "state": "feedback", "grade": grade})
+
+
+def assignment_comment(repo, plan):
+    """Pick a reviewer and prepare the versioned assignment before issuing the request."""
+    revision = plan["revision"]
+    task, head = revision["path"], revision["head"]
     candidates = reviewer_pool(task, plan["author"])
     if not candidates:
-        return post(endpoint, "当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。")
+        if "reviewer-unavailable" in plan["seen"]:
+            return None
+        return comment_body("当前科学领域缺少独立评审人。请维护者补充名单后重跑此工作流。",
+                            {**revision, "state": "reviewer-unavailable"})
     previous = plan["previous"]
     reviewer = previous if previous in candidates else least_loaded(repo.removeprefix("repos/"), candidates)
     submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": plan["round"],
                  "native_request": "open"}
     ref = decision_ref(submitted)
-    post(endpoint, f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
+    return comment_body(f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
          f"`/revise {ref}` 或 `/decline {ref}`，下一行写明理由。", submitted)
 
 
@@ -316,23 +323,28 @@ def record_decision(event, repo, number, head):
         return decide(endpoint, event, latest_review(cycle), task, author, reviewer_pool(task, author))
 
 
-def sync_proposal_request(repo, number, pr):
-    """Keep the assigned reviewer requested until a proposal command settles the round."""
+def reconcile_requests(repo, number, pr):
+    """Retire outdated proposal requests and identify a missing request for this round."""
     issue = f"{repo}/issues/{number}"
     endpoint = f"{repo}/pulls/{number}/requested_reviewers"
     submissions = []
     latest = None
+    returned_by_model = False
     for comment in items(f"{issue}/comments"):
         record = proposal_record(comment)
         if not record:
             continue
+        if record["state"] == "registered":
+            returned_by_model = False
+        elif record["state"] == "feedback":
+            returned_by_model = record.get("grade") in {"Reject", "Strong Reject"}
         if record["state"] in {"submitted", "registered", "model-revision-requested", *VERDICTS.values()}:
             latest = record
         if record["state"] == "submitted":
             submissions.append((comment, record))
 
     pending = None
-    if (latest and latest["state"] == "submitted"
+    if (not returned_by_model and latest and latest["state"] == "submitted"
             and same_materials(repo, latest, pr["head"]["sha"], latest["path"])):
         pending = latest
     requested = {user["login"].lower() for user in pr["requested_reviewers"]}
@@ -356,9 +368,16 @@ def sync_proposal_request(repo, number, pr):
             metadata = {**record, "native_request": state}
             api(f"{repo}/issues/comments/{comment['id']}", "-X", "PATCH",
                 "-f", f"body={MARKER}{json.dumps(metadata)} -->\n{body}")
-    if wanted and wanted not in requested:
-        api(endpoint, "-X", "POST", "-f", f"reviewers[]={wanted}")
-    return versioned_verdict(repo, latest or {}, pr["head"]["sha"])
+    missing = wanted if wanted and wanted not in requested else None
+    return versioned_verdict(repo, latest or {}, pr["head"]["sha"]), missing
+
+
+def sync_proposal_request(repo, number, pr):
+    """Reconcile proposal requests when called by the package review workflow."""
+    verdict, missing = reconcile_requests(repo, number, pr)
+    if missing:
+        api(f"{repo}/pulls/{number}/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={missing}")
+    return verdict
 
 
 def versioned_verdict(repo, latest, head):
@@ -375,13 +394,13 @@ def current_verdict(repo, number, head):
     return versioned_verdict(repo, latest, head)
 
 
-def sync_labels(event, repo, number, head):
+def reconcile(event, repo, number, head):
     """Reflect the last human verdict for this revision in the PR sidebar."""
     pr = api(f"{repo}/pulls/{number}")
     if (pr["state"] != "open" or pr["head"]["sha"] != head
             or pr["base"]["ref"] != event["repository"]["default_branch"]):
         return
-    latest = sync_proposal_request(repo, number, pr)
+    latest, missing = reconcile_requests(repo, number, pr)
     issue = f"{repo}/issues/{number}"
     current = {label["name"] for label in pr["labels"]} & set(VERDICT_LABELS.values())
     # A registration starts a new round. Keep the old decision in the timeline,
@@ -396,6 +415,7 @@ def sync_labels(event, repo, number, head):
             subprocess.run(["gh", "label", "create", wanted, "--repo", repo.removeprefix("repos/"),
                             "--color", color, "--force"], check=True)
         api(f"{issue}/labels", "-F", f"labels[]={wanted}")
+    return missing
 
 
 def close_declined(event, repo, number, head):
@@ -408,7 +428,7 @@ def close_declined(event, repo, number, head):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("prepare", "materials", "publish", "decision", "labels", "close", "gate"))
+    parser.add_argument("step", choices=("prepare", "materials", "format-feedback", "assignment", "decision", "reconcile", "labels", "close", "gate"))
     step = parser.parse_args().step
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
@@ -434,11 +454,27 @@ def main():
             state.write_text(json.dumps(plan))
             raise SystemExit(f"Missing or empty {task}/instruction.md")
         (work / "proposal.md").write_text(text)
-    elif step == "publish":
+    elif step == "format-feedback":
         result = None
         if os.environ["RUBRIC_OUTCOME"] == "success":
             result = json.loads((work / "proposal-result.json").read_text())
-        publish(event, repo, number, head, json.loads(state.read_text()), result)
+        plan = json.loads(state.read_text())
+        report = review_report(event, repo, number, head, plan, result)
+        if report:
+            grade, body = report
+            if body:
+                (work / "proposal-feedback.md").write_text(body)
+            with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+                print(f"grade={grade}", file=stream)
+                print(f"author={plan['author']}", file=stream)
+                revision_record = {**plan["revision"], "state": "model-revision-requested", "grade": grade}
+                print("revision_marker=" + MARKER + json.dumps(revision_record) + " -->", file=stream)
+                print(f"new_feedback={str(bool(body)).lower()}", file=stream)
+    elif step == "assignment":
+        if active_pr(event, repo, number, head):
+            body = assignment_comment(repo, json.loads(state.read_text()))
+            if body:
+                (work / "proposal-assignment.md").write_text(body)
     elif step == "decision":
         verdict = record_decision(event, repo, number, head)
         if verdict:
@@ -446,8 +482,13 @@ def main():
                 print(f"verdict={verdict}", file=stream)
     elif step == "close":
         close_declined(event, repo, number, head)
-    else:
-        sync_labels(event, repo, number, head)
+    elif step in {"reconcile", "labels"}:
+        reviewer = reconcile(event, repo, number, head)
+        if reviewer and step == "labels":
+            api(f"{repo}/pulls/{number}/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={reviewer}")
+        elif reviewer:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+                print(f"reviewer={reviewer}", file=stream)
 
 
 if __name__ == "__main__":

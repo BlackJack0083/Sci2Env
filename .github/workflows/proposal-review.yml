@@ -93,6 +93,8 @@ jobs:
       SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
       SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
       SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+      PULL: repos/${{ github.repository }}/pulls/${{ needs.check-trigger.outputs.number }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       PR_NUMBER: ${{ needs.check-trigger.outputs.number }}
       REVIEW_HEAD: ${{ needs.check-trigger.outputs.head }}
     steps:
@@ -140,19 +142,72 @@ jobs:
           SCI2ENV_REVIEW_API_KEY: ${{ secrets[steps.config.outputs.secret] }}
         run: python3 ci_checks/rubric_review.py --model "$MODEL" "$RUNNER_TEMP/proposal.md" > "$RUNNER_TEMP/proposal-result.json"
 
-      # 按科学评审结论向作者发返修意见，或分派一名领域评审人。
-      # 发布前再次核对 PR head，避免把旧版意见贴到新提交。
-      - name: Format and post comment
+      # 每个新结果都发一份科学评审。若之前已经发出，只取回保存的档位，
+      # 继续未完成的返修通知或人工送审，避免重复调用模型和发布报告。
+      - name: Format review for this revision
+        id: feedback
         if: "!cancelled() && steps.round.outcome == 'success'"
         env:
           GH_TOKEN: ${{ github.token }}
           RUBRIC_OUTCOME: ${{ steps.rubric.outcome }}
+        run: python3 .github/scripts/proposal_review.py format-feedback
+
+      - name: Post rubric review comment
+        if: steps.feedback.outputs.new_feedback == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "$PULL" --jq 'select(.state == "open") | [.head.sha, .base.ref] | join(":")')
+          [[ "$current" == "$REVIEW_HEAD:$DEFAULT_BRANCH" ]] || exit 0
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/proposal-feedback.md"
+
+      # 返修通知单独留在本轮报告下方。记录 grade 和提交版本，作者更新 Markdown
+      # 后会开始下一轮；同一次提交重跑时只补尚未发出的通知。
+      - name: Notify the proposal author to revise
+        if: steps.feedback.outputs.grade == 'Reject' || steps.feedback.outputs.grade == 'Strong Reject'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRADE: ${{ steps.feedback.outputs.grade }}
+          AUTHOR: ${{ steps.feedback.outputs.author }}
+          MARKER: ${{ steps.feedback.outputs.revision_marker }}
+        run: |
+          current=$(gh api "$PULL" --jq 'select(.state == "open") | [.head.sha, .base.ref] | join(":")')
+          [[ "$current" == "$REVIEW_HEAD:$DEFAULT_BRANCH" ]] || exit 0
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file - <<EOF
+          $MARKER
+          ### 提案初审需要返修
+
+          @$AUTHOR 请按本轮 **$GRADE** 科学评审意见修改任务目录中的 Markdown，并推送到本 PR。更新后会自动重审。
+          EOF
+
+      - name: Select domain reviewer and post assignment
+        if: steps.feedback.outputs.grade == 'Strong Accept' || steps.feedback.outputs.grade == 'Accept' || steps.feedback.outputs.grade == 'Uncertain'
+        env:
+          GH_TOKEN: ${{ github.token }}
           SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
           SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
-        run: python3 .github/scripts/proposal_review.py publish
+        run: |
+          python3 .github/scripts/proposal_review.py assignment
+          if [[ -f "$RUNNER_TEMP/proposal-assignment.md" ]]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/proposal-assignment.md"
+          fi
 
-      - name: Sync proposal labels and review request
+      # 先读取已落在 PR 上的送审记录，撤下失效轮次的请求并同步人工裁决标签。
+      # 如果上次在发出原生请求前中断，即使不需要重跑模型，也会补上该请求。
+      - name: Reconcile previous review requests and verdict labels
+        id: requests
         if: "!cancelled() && steps.round.outcome == 'success'"
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/proposal_review.py labels
+        run: python3 .github/scripts/proposal_review.py reconcile
+
+      - name: Request domain reviewer on GitHub
+        if: steps.requests.outputs.reviewer != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWER: ${{ steps.requests.outputs.reviewer }}
+        run: |
+          current=$(gh api "$PULL" --jq 'select(.state == "open") | [.head.sha, .base.ref] | join(":")')
+          [[ "$current" == "$REVIEW_HEAD:$DEFAULT_BRANCH" ]] || exit 0
+          gh api "$PULL/requested_reviewers" \
+            -X POST -f "reviewers[]=$REVIEWER" --silent
