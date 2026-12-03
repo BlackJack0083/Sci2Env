@@ -57,12 +57,30 @@ class RepairAttempt(StrictModel):
 
 
 class HumanTicket(StrictModel):
+    """Something a person has to decide or do. ``question`` says by itself what is wrong (see ``ask``);
+    ``evidence`` holds the same reasons one by one, and whole log excerpts."""
+
     id: str
     audience: Literal["expert", "engineer"]
     title: str
     question: str
     evidence: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)
+
+
+REASON_CHARS = 300
+
+
+def short(reason: str) -> str:
+    """One line of at most REASON_CHARS characters; of a long log, the end (that is where the error is)."""
+    line = " ".join(str(reason).split())
+    return line if len(line) <= REASON_CHARS else "…" + line[1 - REASON_CHARS:]
+
+
+def ask(question: str, evidence: list[str]) -> str:
+    """The question with the reasons listed under it. Sci2Env's workflow shows the audience, title and
+    question of a ticket and nothing else, so the question has to carry the reasons."""
+    return "\n".join([question] + [f"- {line}" for line in map(short, evidence[:12]) if line])
 
 
 class StageRecord(StrictModel):

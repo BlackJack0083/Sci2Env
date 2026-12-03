@@ -13,6 +13,7 @@ from pathlib import Path
 
 from node3.profiles import Profile
 from node3.schemas import GateReport, TaskSpecIR
+from node3.schemas.gate_report import REASON_CHARS
 
 VERDICT_TEXT = {
     "VERIFIED": "✅ 已验证：全部门禁都在 docker 隔离环境中通过，任务包可以进入评测与训练。",
@@ -118,7 +119,8 @@ def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> s
     for t in rep.tickets:
         who = "出题专家" if t.audience == "expert" else "平台工程"
         L += [f"### {t.id} · {t.title}（{who}）", "", t.question, ""]
-        L += [f"- 证据：{_esc(e)[:400]}" for e in t.evidence]
+        # the question already lists the short reasons; only what did not fit there is shown again in full
+        L += [f"- 证据：{_esc(e)[:1500]}" for e in t.evidence if len(" ".join(e.split())) > REASON_CHARS]
         if t.options:
             L += ["", "可选处理：" + "；".join(t.options)]
         L.append("")
@@ -146,8 +148,10 @@ def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> s
     if rep.task_dir and wb:
         done = [f for f in rep.written_back if not f.startswith("-")]
         gone = [f[1:] for f in rep.written_back if f.startswith("-")]
-        if wb.status != "ok":
+        if wb.status == "skipped":
             text = f"未写回（{_esc(wb.detail)}），任务目录未改动。"
+        elif wb.status != "ok":
+            text = f"写回没有完成（{_esc(wb.detail)}），详见第 5 节。"
         elif rep.written_back:
             text = f"写入或更新 {len(done)} 个文件，删除 {len(gone)} 个过期生成文件；所有 .md 文件未改动。"
         else:

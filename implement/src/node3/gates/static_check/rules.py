@@ -28,7 +28,7 @@ from node3 import taxonomy
 from node3.gates.static_check.base import TaskPackage, rule
 from node3.pipeline.archive import read_tar
 from node3.pipeline.names import (ACCEPTANCE, COMPILED_IR, EMIT_REWARD, GRADE, MANIFEST, TEST_OUTPUTS, archive_name)
-from node3.pipeline.spec_compiler import iter_files
+from node3.pipeline.spec_compiler import copied, iter_files
 from node3.pipeline.synthesizer import read_manifest, protected_hashes
 from node3.profiles import MAX_TIMEOUT_SEC, PYTEST_PIN, CTRF_PIN, SUFFIX_EN
 from node3.schemas import Finding
@@ -388,14 +388,14 @@ def _solver_files(p: TaskPackage) -> list[tuple[str, bytes]]:
 @rule("data-archive")
 def data_archive(p: TaskPackage) -> list[Finding]:
     """ext: nobody can read a tar in a pull request, so it must hold exactly the files of the folder it
-    stands for (the .md files stay out, as they do with copies: audit A45)."""
+    stands for (.md files and .git* names stay out, as they do with copies: audits A45 and A55)."""
     out = []
     for rel, (folder, files) in _packed(p).items():
         if files is None:
             out.append(p.fail("data-archive", rel, "cannot be read as a tar of files and folders"))
             continue
         want = {f.relative_to(p.root / folder).as_posix(): f.read_bytes() for f in iter_files(p.root / folder)
-                if f.suffix.lower() != ".md"}
+                if copied(f.relative_to(p.root / folder), p.profile)}
         diff = sorted(n for n in want.keys() | files.keys() if want.get(n) != files.get(n))
         if diff:
             out.append(p.fail("data-archive", rel, f"{len(diff)} file(s) differ from {folder}/: " + ", ".join(diff[:8])

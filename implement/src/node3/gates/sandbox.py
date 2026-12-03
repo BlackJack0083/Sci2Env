@@ -36,6 +36,9 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     import tomli as tomllib
 
+# Names of environment variables that hold credentials (SCI2ENV_MODEL_KEY, GH_TOKEN, ...). Code under test
+# never gets them: containers receive an explicit list of variables, and the host sandbox drops these.
+SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
 RC_MARK = "__NODE3_RC__="
 ART_MARK = "__NODE3_ART__="
 TRANSIENT_BUILD = re.compile(
@@ -197,6 +200,7 @@ class SSHRunner:
 # ------------------------------------------------------------------ executors
 class Executor:
     mode = "dry-run"
+    expects_ctrf = True  # the grading image has pytest-json-ctrf, so every graded run leaves a ctrf.json
 
     def __init__(self, pkg: Path, work: Path):
         self.pkg = Path(pkg).resolve()
@@ -433,9 +437,13 @@ class HostExecutor(Executor):
             if m:
                 (root / m.group(1).lstrip("/")).mkdir(parents=True, exist_ok=True)
 
+    @property
+    def expects_ctrf(self) -> bool:
+        return self._has_ctrf()
+
     @staticmethod
     def _env(root: Path) -> dict[str, str]:
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
         if sys.executable:  # the scripts say "python3": that is the Python node3 runs on, whatever comes first on PATH
             env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", os.defpath)])
         env.update({"TASK_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"})

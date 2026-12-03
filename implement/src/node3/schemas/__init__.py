@@ -10,6 +10,7 @@ from node3.schemas.gate_report import (
     RepairAttempt,
     StageRecord,
     Verdict,
+    ask,
 )
 from node3.schemas.ir import (
     Acceptance,
@@ -37,5 +38,5 @@ __all__ = [
     "Deliverables", "Diagnostic", "Environment", "ExecMode", "ExecutionSpec", "FailureClass", "Finding",
     "FixtureSpec", "GateReport", "GateResult", "GateStatus", "GraderScript", "HumanTicket", "Meta", "ReferenceSolution",
     "RepairAttempt", "Resources", "RewardOutput", "StageRecord", "SubMetric", "TaskSpecIR", "Tolerance",
-    "ToleranceOverride", "Verdict", "VerifierEnv", "harbor_flat",
+    "ToleranceOverride", "Verdict", "VerifierEnv", "ask", "harbor_flat",
 ]

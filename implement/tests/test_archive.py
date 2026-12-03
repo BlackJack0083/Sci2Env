@@ -52,7 +52,7 @@ def build(task: Path, out: Path, profile: str = "sci2env"):
 
 
 def cfg(tmp_path: Path) -> RunConfig:
-    return RunConfig(sandbox="host", out_root=tmp_path / "build")
+    return RunConfig(sandbox="docker", out_root=tmp_path / "build")  # simulated: see conftest
 
 
 def in_environment(task: Path) -> set[str]:
@@ -136,7 +136,7 @@ def test_at_the_limit_data_are_packed_and_the_task_goes_through(task_copy, tmp_p
     (task / "data" / "notes.md").write_text("Markdown never enters the image\n")
     before = snapshot(task)
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     assert {g.status for g in rep.gates if g.gate in ("static_check", "fixture_check", "oracle", "nop")} == {"PASS"}
     assert len(rep.written_back) <= NODE3_FILES and TAR in rep.written_back
     assert in_environment(task) == {TAR}
@@ -154,7 +154,7 @@ def test_below_the_limit_nothing_changes(task_copy, tmp_path):
     task = task_copy()
     fill(task, MOST_COPIES)
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX" and rep.packed == []
+    assert rep.verdict == "VERIFIED" and rep.packed == []
     assert len(rep.written_back) < COMPARE_LIMIT
     assert len(in_environment(task)) == MOST_COPIES and not (task / TAR).exists()
 
@@ -166,11 +166,11 @@ def test_crossing_the_limit_in_either_direction_leaves_nothing_behind(task_copy,
     extra = task / "data" / "one_more.dat"
     extra.write_text("x")
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX" and in_environment(task) == {TAR}
+    assert rep.verdict == "VERIFIED" and in_environment(task) == {TAR}
     assert len(rep.written_back) < COMPARE_LIMIT  # 287 copies removed, one tar added
     extra.unlink()
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX" and f"-{TAR}" in rep.written_back
+    assert rep.verdict == "VERIFIED" and f"-{TAR}" in rep.written_back
     assert len(in_environment(task)) == MOST_COPIES and not (task / TAR).exists()
 
 
@@ -349,6 +349,6 @@ def test_a_copied_tool_stays_runnable(task_copy, tmp_path):
     tool.write_text("#!/bin/sh\necho ok\n")
     tool.chmod(0o755)
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX"
+    assert rep.verdict == "VERIFIED"
     assert os.access(task / "environment/tools/convert.sh", os.X_OK)
     assert not os.access(task / "environment/data/index.csv", os.X_OK)

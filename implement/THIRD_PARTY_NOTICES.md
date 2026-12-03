@@ -29,4 +29,4 @@ node3 里有一部分代码来自 Terminal-Bench-Science（下面简称 TB-Scien
 | `src/node3/gates/static_check/rules.py` | `task-readme` 的字数统计 | `ci_checks/check-task-readme.sh` |
 | `src/node3/pipeline/readme.py` | `managed_header` | `tools/task-readme/generate.py` |
 
-其余代码是 node3 自己写的。
+其余代码是 node3 自己写的，同样以 Apache License 2.0 发布，全文见 [LICENSE](LICENSE)。

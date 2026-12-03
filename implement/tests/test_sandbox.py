@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -105,6 +106,23 @@ def test_host_mode_uses_the_python_node3_runs_on(built, tmp_path, monkeypatch):
     assert run.rc == 0 and all(run.artifacts.values()), run.log
     ver = ex.run_verifier("oracle", run.artifacts)
     assert ver.files["reward.txt"].strip() == "1", ver.log
+
+
+def test_code_under_test_never_sees_a_credential(built, tmp_path, monkeypatch):
+    """Host mode runs the task's scripts with node3's environment, minus everything named like a secret."""
+    for name in ("SCI2ENV_MODEL_KEY", "SCI2ENV_REVIEW_API_KEY", "GH_TOKEN", "ANTHROPIC_API_KEY", "DB_PASSWORD", "MY_SECRET"):
+        monkeypatch.setenv(name, "s3cr3t-value")
+    monkeypatch.setenv("SCI2ENV_MODEL", "some-model")
+    env = HostExecutor._env(tmp_path)
+    assert "s3cr3t-value" not in env.values()
+    assert env["SCI2ENV_MODEL"] == "some-model" and env["TASK_ROOT"] == str(tmp_path) and "PATH" in env
+    pkg = tmp_path / "pkg"
+    shutil.copytree(built["sci2env"], pkg)
+    (pkg / "solution" / "solve.sh").write_text('#!/bin/bash\nenv > "$TASK_ROOT/seen.txt"\n')
+    ex = HostExecutor(pkg, tmp_path / "work")
+    ex.run_agent("oracle", True)
+    seen = (tmp_path / "work" / "oracle" / "agent-root" / "seen.txt").read_text()
+    assert "SCI2ENV_MODEL=some-model" in seen and "s3cr3t-value" not in seen
 
 
 class _LocalSSH(SSHRunner):

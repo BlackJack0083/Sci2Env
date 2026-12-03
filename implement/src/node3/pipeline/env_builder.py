@@ -11,7 +11,9 @@ ownership list of the manifest. Too many copies for Sci2Env's comparison become 
 (pipeline/archive.py).
 
 frozen_markdown (sci2env): no .md file is created, changed or deleted, so instruction.md
-stays exactly as approved and .md files under data/ do not enter the image (audit A45).
+stays exactly as approved and .md files under data/ do not enter the image (audit A45). Nor does
+anything whose name starts with ".git" (.gitkeep, .gitignore): Sci2Env refuses to publish such a
+path, and it is repository housekeeping, not data (audit A55).
 tbsci (an export, never written back): instruction.md gets the canary and the time-budget
 sentence, README.md is rendered, root data/ and tools/ are dropped (their copies live in
 environment/) and other root files move to authoring/provenance/.
@@ -29,7 +31,7 @@ from node3.pipeline.archive import file_mode, to_pack, write_tar
 from node3.pipeline.names import COMPILED_IR, FIXED, MANIFEST, archive_name
 from node3.pipeline.readme import readme
 from node3.pipeline.render import render, with_canary
-from node3.pipeline.spec_compiler import CompiledSpec, iter_files, load_owned
+from node3.pipeline.spec_compiler import CompiledSpec, copied, iter_files, load_owned
 from node3.profiles import CTRF_PIN, PYTEST_PIN, Profile, instruction_suffix
 
 TEXT_SUFFIXES = {".py", ".sh", ".md", ".txt", ".toml", ".yaml", ".yml", ".r", ".jl", ".cfg", ".ini"}
@@ -140,7 +142,7 @@ def build_environment(cs: CompiledSpec, profile: Profile, out_root: Path) -> tup
         if d.visibility == "agent":
             agent.append((d, posixpath.basename(d.source.rstrip("/")), {
                 f.relative_to(source).as_posix(): f for f in iter_files(source)
-                if not (profile.frozen_markdown and f.suffix.lower() == ".md")}))  # audit A45
+                if copied(f.relative_to(source), profile)}))  # audits A45 and A55
         elif d.visibility == "verifier":
             rel = d.target.lstrip("/")  # /tests/x -> tests/x (the verifier image is built from tests/)
             files = [source] if source.is_file() else iter_files(source)

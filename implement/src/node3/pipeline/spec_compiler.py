@@ -76,6 +76,14 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def copied(rel: Path, profile: Profile) -> bool:
+    """Does this file of data/ or tools/ get a copy in the solver's image? Not a .md file when Markdown is
+    frozen (a new .md would void the approval), and never a name that starts with ".git"."""
+    if any(part.startswith(".git") for part in rel.parts):
+        return False
+    return not (profile.frozen_markdown and rel.suffix.lower() == ".md")
+
+
 def iter_files(root: Path) -> list[Path]:
     if root.is_file():
         return [root]
@@ -711,6 +719,14 @@ def audit_ir(ir: TaskSpecIR, src: Path, profile: Profile) -> list[AuditFinding]:
                 if skipped:
                     add("A45", "warning", f"{', '.join(skipped)} 不会进入做题环境：批准后不能新增 .md 文件，所以 node3 不复制它。"
                                           "做题的 AI 如果要看这些说明，请在送审前改成 .txt", f"data.{d.id}")
+    for d in ir.environment.data:
+        if d.visibility == "agent" and (src / d.source).is_dir():
+            skipped = [p.relative_to(src).as_posix() for p in iter_files(src / d.source)
+                       if any(part.startswith(".git") for part in p.relative_to(src / d.source).parts)]
+            if skipped:
+                add("A55", "warning", f"{', '.join(skipped[:6])}{' 等' if len(skipped) > 6 else ''} 不会进入做题环境："
+                                      "名字以 .git 开头的文件是给代码仓库用的，Sci2Env 也不接受写回这样的文件。"
+                                      "做题确实要用的话，请改个名字", f"data.{d.id}")
     if not any(d.visibility == "agent" for d in ir.environment.data):
         add("A13", "warning", "没有 data/：做题环境里没有任何输入数据", "environment.data")
     # ---- the instruction names what is handed in and graded

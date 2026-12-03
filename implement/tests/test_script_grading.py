@@ -86,7 +86,7 @@ def script_task(prose_task) -> Path:
 
 
 def cfg(tmp_path) -> RunConfig:
-    return RunConfig(sandbox="host", out_root=tmp_path / "build")
+    return RunConfig(sandbox="docker", out_root=tmp_path / "build")  # simulated: see conftest
 
 
 # ---------------------------------------------------------------- no script: the project team writes it
@@ -99,7 +99,7 @@ def test_prose_only_grading_is_the_project_teams_job(prose_task, tmp_path):
 
     put(prose_task, "tests/test_outputs.py", TEST_OUTPUTS_PY)  # the project team's script: not Markdown
     rep = implement(prose_task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     assert markdown(snapshot(prose_task)) == markdown(before)  # the approval still holds
 
 
@@ -131,7 +131,7 @@ def test_a_script_nobody_can_run_is_the_project_teams_job(prose_task):
 def test_expert_pytest_files_grade_the_hand_in(script_task, tmp_path):
     before = snapshot(script_task)
     rep = implement(script_task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     matrix = {r["id"]: r for r in rep.gate("fixture_check").evidence["matrix"]}
     assert set(matrix) == {"pass_same", "fail_off_by_one", "__nop__", "__empty__", "__garbage__", "__expected__"}
     assert matrix["fail_off_by_one"]["failed"] == ["test_total"] and matrix["fail_off_by_one"]["reward"] == 0.0
@@ -184,7 +184,7 @@ def test_caught_by_names_the_script_does_not_have_are_only_a_warning(script_task
     ver.write_text(words + table.format("total_accuracy"))
     rep = run(script_task, cfg(tmp_path))
     g2 = rep.gate("fixture_check")
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX" and g2.status == "WARN"
+    assert rep.verdict == "VERIFIED" and g2.status == "WARN"
     assert any("total_accuracy" in w for w in g2.evidence["warnings"])
     ver.write_text(words + table.format("test_count"))  # a test it does have, but which does not catch this one
     rep = run(script_task, cfg(tmp_path))
@@ -220,7 +220,7 @@ def test_expert_test_sh_is_used_as_it_is(prose_task, tmp_path):
     put(prose_task, "tests/test.sh", TEST_SH)
     put(prose_task, "tests/judge.py", JUDGE)
     rep = implement(prose_task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     assert (prose_task / "tests/test.sh").read_text() == TEST_SH
     assert not [f for f in (GRADE, EMIT_REWARD, TEST_OUTPUTS, ACCEPTANCE) if (prose_task / f).exists()]
     assert "tests/test.sh" in rep.kept
@@ -256,7 +256,7 @@ def test_several_deliverables(script_task, tmp_path):
         src.unlink()
     put(script_task, "tests/examples/fail/no-max/answer.json", json.dumps({"total": 6, "count": 3}))  # max.txt missing
     rep = run(script_task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     matrix = {r["id"]: r for r in rep.gate("fixture_check").evidence["matrix"]}
     assert matrix["fail_no_max"]["failed"] == ["contract"] and matrix["fail_no_max"]["reward"] == 0.0
 
@@ -321,7 +321,7 @@ def test_a_truth_file_named_like_the_deliverable_is_no_leak(script_task, tmp_pat
     truth.unlink()
     put(script_task, "tests/test_outputs.py", TEST_OUTPUTS_PY.replace("truth.json", "answer.json"))
     rep = run(script_task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
 
 
 def test_scripts_with_container_paths_run_in_host_mode():

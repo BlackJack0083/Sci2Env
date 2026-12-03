@@ -20,7 +20,7 @@ from node3.gates.static_check import run_static_check
 from node3.pipeline.names import COMPILED_IR
 from node3.pipeline.synthesizer import build_track_a_context, build_track_b_context, read_manifest
 from node3.profiles import Profile
-from node3.schemas import GateResult, HumanTicket, RepairAttempt, RewardOutput, TaskSpecIR
+from node3.schemas import GateResult, HumanTicket, RepairAttempt, RewardOutput, TaskSpecIR, ask
 
 GATE_NAMES = {"G1": "static_check", "G2": "fixture_check", "G3": "build", "G4": "oracle", "G5": "nop",
               "G6": "determinism", "G7": "verifier_output"}
@@ -84,7 +84,7 @@ class GateRunner:
     # ------------------------------------------------------------------ helpers
     def _ticket(self, audience: str, title: str, question: str, evidence: list[str], options: list[str]) -> None:
         tid = f"T{len(self.out.tickets) + 1:02d}"
-        self.out.tickets.append(HumanTicket(id=tid, audience=audience, title=title, question=question,
+        self.out.tickets.append(HumanTicket(id=tid, audience=audience, title=title, question=ask(question, evidence),
                                             evidence=evidence[:12], options=options))
 
     def _add(self, g: GateResult) -> GateResult:
@@ -430,7 +430,7 @@ class GateRunner:
                     out.append(f"reward.json reward={flat.get('reward')} 与 details reward={det.get('reward')} 不一致")
         ctrf_raw = run.files.get("ctrf.json")
         if ctrf_raw is None:
-            if self.ex.mode != "host":
+            if self.ex.expects_ctrf:
                 out.append("缺少 ctrf.json")
             elif not any("ctrf" in n for n in notes):
                 notes.append("host 模式未安装 pytest-json-ctrf，未核对 ctrf")

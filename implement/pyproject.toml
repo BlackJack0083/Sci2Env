@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Node 3 (Implement): compile reviewed science task submissions into runnable, anti-gaming Harbor task packages"
 readme = "README.md"
 requires-python = ">=3.10"
-license-files = ["LICENSE.tbs", "THIRD_PARTY_NOTICES.md"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSE.tbs", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "pydantic>=2",
     "jinja2>=3",

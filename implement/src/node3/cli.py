@@ -8,15 +8,17 @@
   node3 gates     <package_dir> [--profile ...] [--sandbox ...]       G1-G7 on an existing package
 
 The staging package goes to ``<out>/tasks/<domain>/<field>/<slug>/``, the reports to
-``<out>/runs/<slug>/`` (default out: build/). ``implement`` then copies node3's own runtime
-files (never a .md file) into <task_dir>, ready to be committed to the Sci2Env PR.
+``<out>/runs/<slug>/`` (default out: build/); the reports are written on every run, also when Docker
+is missing. ``implement`` then copies node3's own runtime files (never a .md file) into <task_dir>,
+ready to be committed to the Sci2Env PR, but only if every gate passed in Docker (VERIFIED).
 
 Docker on another machine: ``--docker-ssh user@host [--remote-dir /abs/path]``.
 Package index for image builds (site config, e.g. an internal mirror): ``--pip-index-url`` /
 ``--pip-trusted-host`` or NODE3_PIP_INDEX_URL / NODE3_PIP_TRUSTED_HOST.
 
-Exit codes: 0 VERIFIED / VERIFIED_PENDING_SANDBOX, 1 NEEDS_ENGINEER, 2 NEEDS_EXPERT.
-precheck: 0 passed, 2 the expert has to change something.
+Exit codes: 0 VERIFIED, 1 NEEDS_ENGINEER, 2 NEEDS_EXPERT. VERIFIED_PENDING_SANDBOX (everything that
+ran passed, but not in Docker: host or dry-run) is 0 for run and gates, and 3 for implement, which then
+writes nothing. precheck: 0 passed, 2 the expert has to change something.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from pathlib import Path
 from node3 import __version__
 from node3.gates.static_check import run_static_check
 from node3.pipeline.names import MANIFEST
-from node3.pipeline.orchestrator import (EXIT_CODES, RunConfig, SandboxUnavailable, compile_package, gate_package,
+from node3.pipeline.orchestrator import (EXIT_CODES, IMPLEMENT_EXIT_CODES, RunConfig, compile_package, gate_package,
                                          implement, report_dir, run)
 from node3.pipeline.precheck import precheck
 from node3.profiles import DEFAULT_PROFILE, PROFILES, get_profile
@@ -91,6 +93,9 @@ def _summary(rep, out: Path) -> None:
             print(f"   + {f}")
         for f in removed:
             print(f"   - {f}")
+    elif rep.task_dir and wb:
+        print(f"not written back, {rep.task_dir} is unchanged: {wb.detail}" if wb.status == "skipped"
+              else f"write-back failed: {wb.detail}")
     print(f"report:  {report_dir(out, rep.task) / 'verification_report.md'}")
 
 
@@ -101,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("precheck", help="format check of a submission: reads files only, runs nothing")
     p.add_argument("task_dir", type=Path)
     p.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
-    p = sub.add_parser("implement", help="Sci2Env Node 3: build + verify, then write runtime files into the task dir")
+    p = sub.add_parser("implement", help="Sci2Env Node 3: build + verify in Docker, then write runtime files into the task dir")
     p.add_argument("task_dir", type=Path)
     _common(p)
     for name, help_ in (("run", "full pipeline"), ("compile", "SpecCompiler + EnvBuilder + Synthesizer only")):
@@ -135,11 +140,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "gates":
         profile = args.profile or _package_profile(args.task_dir)
-        try:
-            rep = gate_package(args.task_dir.resolve(), _config(args, profile))
-        except SandboxUnavailable as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
+        rep = gate_package(args.task_dir.resolve(), _config(args, profile))
         _summary(rep, Path(args.out))
         return EXIT_CODES[rep.verdict]
 
@@ -153,13 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.task_dir.is_dir():
             print(f"error: {args.task_dir} is not a task directory", file=sys.stderr)
             return 2
-        try:
-            rep = implement(args.task_dir, cfg)
-        except SandboxUnavailable as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
+        rep = implement(args.task_dir, cfg)
         _summary(rep, Path(args.out))
-        return EXIT_CODES[rep.verdict]
+        return IMPLEMENT_EXIT_CODES[rep.verdict]
     if args.cmd == "compile":
         cs, pkg, stages, early = compile_package(args.source, cfg)
         for s in stages:
@@ -174,11 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  audit {a.severity}: [{a.code}] {a.message}")
         print(f"package: {pkg}")
         return 0
-    try:
-        rep = run(args.source, cfg)
-    except SandboxUnavailable as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    rep = run(args.source, cfg)
     _summary(rep, Path(args.out))
     return EXIT_CODES[rep.verdict]
 

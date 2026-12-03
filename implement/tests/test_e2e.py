@@ -161,14 +161,14 @@ def test_second_example_without_proposal_yaml_passes_every_gate(eyring_dir, tmp_
 
 # ------------------------------------------------------------------ node3 implement (in place)
 def cfg(tmp_path) -> RunConfig:
-    return RunConfig(sandbox="host", out_root=tmp_path / "build")
+    return RunConfig(sandbox="docker", out_root=tmp_path / "build")  # simulated: see conftest
 
 
 def test_implement_writes_runtime_files_into_the_task_and_no_markdown(task_copy, tmp_path):
     task = task_copy()
     before = snapshot(task)
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [t.title for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [t.title for t in rep.tickets]
     after = snapshot(task)
     assert markdown(after) == markdown(before)  # Sci2Env's same_materials() still holds
     assert {k: v for k, v in after.items() if k in before} == before  # no expert file changed
@@ -187,7 +187,7 @@ def test_implement_is_idempotent(task_copy, tmp_path):
     first = implement(task, cfg(tmp_path))
     once = snapshot(task)
     second = implement(task, cfg(tmp_path))
-    assert second.verdict == first.verdict == "VERIFIED_PENDING_SANDBOX"
+    assert second.verdict == first.verdict == "VERIFIED"
     assert snapshot(task) == once  # a re-run on unchanged materials produces no diff to push
     assert first.written_back and second.written_back == []
     assert second.stages[-2].detail == "task directory already up to date"
@@ -214,7 +214,7 @@ def test_expert_names_never_clash_with_node3s(task_copy, tmp_path):
     (task / "authoring" / "provenance" / "manifest.json").write_text("{}\n")
     before = snapshot(task)
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     after = snapshot(task)
     assert {k: v for k, v in after.items() if k in before} == before
     free = [f for f in rep.written_back if f not in FIXED and not f.startswith("environment/")]
@@ -234,7 +234,7 @@ def test_the_experts_fixed_name_files_are_used_as_they_are(task_copy, tmp_path):
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(f.read_bytes())
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX", [(t.title, t.evidence) for t in rep.tickets]
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
     assert (task / "environment/Dockerfile").read_text() == dockerfile
     assert rep.kept == ["environment/Dockerfile"]
     assert not [f for f in rep.written_back if f.startswith("environment/")]
@@ -260,7 +260,7 @@ def test_outputs_node3_no_longer_produces_are_removed(task_copy, tmp_path):
     assert (task / "environment/data/notes.txt").is_file()
     (task / "data" / "notes.txt").unlink()
     rep = implement(task, cfg(tmp_path))
-    assert rep.verdict == "VERIFIED_PENDING_SANDBOX"
+    assert rep.verdict == "VERIFIED"
     assert "-environment/data/notes.txt" in rep.written_back and MANIFEST in rep.written_back
     assert not [f for f in rep.written_back if f.startswith("environment/")]  # the Dockerfile copies data/ whole
     assert not (task / "environment/data/notes.txt").exists()
@@ -318,7 +318,7 @@ def test_a_repaired_file_that_changes_again_is_not_trusted(task_copy, tmp_path, 
         return g4(self)
 
     monkeypatch.setattr(orchestrator, "build_environment", broken_build)
-    assert implement(task_copy(), cfg(tmp_path / "a")).verdict == "VERIFIED_PENDING_SANDBOX"  # the repair alone is fine
+    assert implement(task_copy(), cfg(tmp_path / "a")).verdict == "VERIFIED"  # the repair alone is fine
     monkeypatch.setattr(GateRunner, "g4_oracle", tampering_oracle)
     rep = implement(task_copy(), cfg(tmp_path / "b"))
     assert rep.verdict == "NEEDS_ENGINEER"
@@ -344,7 +344,111 @@ def test_a_failed_check_after_writing_says_the_directory_changed(task_copy, tmp_
 
 def test_cli_implement(task_copy, tmp_path, capsys):
     task = task_copy()
-    assert main(["implement", str(task), "--sandbox", "host", "-o", str(tmp_path / "build")]) == 0
+    assert main(["implement", str(task), "--sandbox", "docker", "-o", str(tmp_path / "build")]) == 0
     out = capsys.readouterr().out
     assert "written back" in out and str(report_of(tmp_path / "build")) in out
     assert main(["implement", str(task), "--profile", "tbsci", "-o", str(tmp_path / "build")]) == 2
+
+
+# ------------------------------------------------------------------ nothing is written unless verified in Docker
+def run_json(out_root: Path, slug: str = "ringdown-modal-inversion") -> dict:
+    return json.loads((out_root / "runs" / slug / "run.json").read_text())
+
+
+@pytest.mark.parametrize("sandbox", ["host", "dry-run", "auto"])
+def test_implement_writes_nothing_unless_every_gate_passed_in_docker(task_copy, tmp_path, capsys, sandbox):
+    """A host run or a dry-run proves nothing about isolation: the task directory stays as it was, the
+    command does not report success, and the report is there to read."""
+    task = task_copy()
+    before = snapshot(task)
+    assert main(["implement", str(task), "--sandbox", sandbox, "-o", str(tmp_path / "build")]) == 3
+    assert snapshot(task) == before
+    out = capsys.readouterr().out
+    assert "not written back" in out and "written back to" not in out
+    rep = run_json(tmp_path / "build")
+    assert rep["verdict"] == "VERIFIED_PENDING_SANDBOX" and rep["written_back"] == []
+    assert [s["status"] for s in rep["stages"] if s["stage"] == "WriteBack"] == ["skipped"]
+    assert "未写回" in report_of(tmp_path / "build").read_text()
+    # the same directory, verified, is written
+    assert main(["implement", str(task), "--sandbox", "docker", "-o", str(tmp_path / "build")]) == 0
+    assert snapshot(task) != before and run_json(tmp_path / "build")["verdict"] == "VERIFIED"
+
+
+def test_without_docker_there_is_a_report_and_nothing_is_written(task_copy, tmp_path, capsys, monkeypatch, simulated_docker):
+    from node3.pipeline import orchestrator
+
+    monkeypatch.setattr(orchestrator, "make_executor", simulated_docker)  # the real one
+    monkeypatch.setattr(orchestrator, "docker_available", lambda runner=None: False)
+    task = task_copy()
+    before = snapshot(task)
+    assert main(["implement", str(task), "--sandbox", "docker", "-o", str(tmp_path / "build")]) == 1
+    assert snapshot(task) == before
+    rep = run_json(tmp_path / "build")
+    assert rep["verdict"] == "NEEDS_ENGINEER" and rep["written_back"] == []
+    assert {g["gate"]: g["status"] for g in rep["gates"]} == {**ALL_PASS, **dict.fromkeys(
+        ("fixture_check", "build", "oracle", "nop", "determinism", "verifier_output"), "SKIPPED")}
+    assert [(t["audience"], "Docker" in t["title"], "Docker" in t["question"]) for t in rep["tickets"]] == [("engineer", True, True)]
+    assert "没有可用的 Docker" in report_of(tmp_path / "build").read_text()
+    assert "没有可用的 Docker" in capsys.readouterr().out
+
+
+def test_verified_needs_all_seven_gates_passed_in_docker():
+    from node3.gates.runner import GATE_NAMES
+    from node3.pipeline.orchestrator import decide
+    from node3.schemas import GateReport, GateResult
+
+    def verdict(**changed) -> str:
+        gates = {name: GateResult(gate=name, status="PASS", mode="static" if name == "static_check" else "docker")
+                 for name in GATE_NAMES.values()}
+        for name, g in changed.items():
+            gates.pop(name) if g is None else gates.update({name: GateResult(gate=name, **g)})
+        return decide(GateReport(task="t", profile="sci2env", sandbox="docker", verdict="VERIFIED_PENDING_SANDBOX",
+                                 gates=list(gates.values())))
+
+    assert verdict() == "VERIFIED"
+    assert verdict(fixture_check={"status": "WARN", "mode": "docker"}) == "VERIFIED"
+    assert verdict(determinism={"status": "SKIPPED", "mode": "docker"}) == "VERIFIED_PENDING_SANDBOX"
+    assert verdict(oracle={"status": "PASS", "mode": "host"}) == "VERIFIED_PENDING_SANDBOX"
+    assert verdict(build={"status": "SKIPPED", "mode": "dry-run"}) == "VERIFIED_PENDING_SANDBOX"
+    assert verdict(nop=None) == "VERIFIED_PENDING_SANDBOX"  # a gate that never ran
+    assert verdict(nop={"status": "FAIL", "mode": "docker", "failure_class": "contract"}) == "NEEDS_EXPERT"
+
+
+def test_a_ticket_says_in_its_question_what_is_wrong(task_copy, tmp_path):
+    """Sci2Env's workflow shows a ticket's audience, title and question, and nothing else."""
+    task = task_copy()
+    (task / "environment" / "data").mkdir()
+    (task / "environment" / "data" / "index.csv").write_text("something else\n")
+    rep = implement(task, cfg(tmp_path))
+    ticket = rep.tickets[0]
+    assert ticket.evidence == ["environment/data/index.csv"] and "- environment/data/index.csv" in ticket.question
+    report = report_of(tmp_path / "build").read_text()
+    assert report.count("environment/data/index.csv") == 1  # once, in the question
+
+
+def test_site_settings_do_not_travel_with_run_json(task_copy, tmp_path):
+    mirror = "https://mirror.internal.example/simple"
+    config = RunConfig(sandbox="dry-run", out_root=tmp_path / "build", build_args={"PIP_INDEX_URL": mirror},
+                       run_env={"PIP_INDEX_URL": mirror})
+    rep = implement(task_copy(), config)
+    assert any(mirror in c for c in rep.gate("build").commands) and any(mirror in c for c in rep.gate("oracle").commands)
+    for name in ("run.json", "gate_report.json", "verification_report.md"):
+        text = (tmp_path / "build" / "runs" / rep.task / name).read_text()
+        assert mirror not in text and "${PIP_INDEX_URL}" in text, name
+
+
+def test_git_housekeeping_files_are_not_copied(task_copy, tmp_path):
+    """Sci2Env refuses to publish a path with a part that starts with ".git"."""
+    task = task_copy()
+    (task / "data" / ".gitkeep").write_text("")
+    (task / "data" / "raw").mkdir()
+    (task / "data" / "raw" / ".gitignore").write_text("*.tmp\n")
+    (task / "data" / "raw" / "extra.csv").write_text("a,b\n1,2\n")
+    rep = implement(task, cfg(tmp_path))
+    assert rep.verdict == "VERIFIED", [(t.title, t.evidence) for t in rep.tickets]
+    assert "environment/data/raw/extra.csv" in rep.written_back
+    assert not [f for f in rep.written_back if any(part.startswith(".git") for part in f.split("/"))]
+    assert not (task / "environment" / "data" / ".gitkeep").exists()
+    a55 = [a.message for a in rep.audit if a.code == "A55"]
+    assert len(a55) == 1 and "data/.gitkeep" in a55[0] and "data/raw/.gitignore" in a55[0]
+    assert implement(task, cfg(tmp_path)).written_back == []

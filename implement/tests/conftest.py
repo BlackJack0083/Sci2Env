@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import copy
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
 
+from node3.gates.sandbox import HostExecutor
+from node3.pipeline import orchestrator
 from node3.pipeline.env_builder import build_environment
 from node3.pipeline.spec_compiler import compile_spec
 from node3.pipeline.synthesizer import synthesize
@@ -16,6 +19,35 @@ ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "examples" / "tasks"
 EXAMPLE = TASKS / "mathematical-and-physical-sciences" / "mechanics" / "ringdown-modal-inversion"
 EYRING = TASKS / "chemical-sciences" / "physical-and-analytical-chemistry" / "eyring-activation-parameters"
+
+
+class SimulatedDocker(HostExecutor):
+    """Docker for the tests: the host sandbox, reporting itself as docker with both images built. It shows
+    everything about the pipeline except isolation, which only the real thing can show."""
+
+    mode = "docker"
+
+    def build(self):
+        _, _, commands, duration = super().build()
+        return True, "simulated: images not built", commands, duration
+
+
+@pytest.fixture(autouse=True)
+def simulated_docker(monkeypatch):
+    """No test reaches a real Docker: ``sandbox="docker"`` is simulated on the host, and "auto" means host.
+    Returns the real make_executor, for the tests about a machine without Docker."""
+    real = orchestrator.make_executor
+
+    def make(pkg: Path, cfg):
+        if cfg.sandbox == "docker":
+            work = Path(cfg.out_root).resolve() / "runs" / pkg.name / "work"
+            if work.exists():
+                shutil.rmtree(work)
+            return SimulatedDocker(pkg, work)
+        return real(pkg, replace(cfg, sandbox="host") if cfg.sandbox == "auto" else cfg)
+
+    monkeypatch.setattr(orchestrator, "make_executor", make)
+    return real
 
 
 @pytest.fixture(scope="session")

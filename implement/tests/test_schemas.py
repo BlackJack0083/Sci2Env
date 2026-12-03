@@ -193,3 +193,16 @@ def test_gate_report_lookup():
     rep = GateReport(task="t", profile="sci2env", sandbox="host", verdict="VERIFIED_PENDING_SANDBOX",
                      gates=[GateResult(gate="oracle", status="PASS", mode="host")])
     assert rep.gate("oracle").status == "PASS" and rep.gate("nop") is None
+
+
+def test_ask_puts_the_reasons_into_the_question():
+    from node3.schemas import ask
+    from node3.schemas.gate_report import REASON_CHARS
+
+    q = ask("请改正：", ["[A21] instruction.md: 题面里看不出要交哪个文件", "line one\n   line two", ""])
+    assert q.split("\n") == ["请改正：", "- [A21] instruction.md: 题面里看不出要交哪个文件", "- line one line two"]
+    log = "x" * 1000 + " the error is at the end"
+    last = ask("失败：", [log]).split("\n")[-1]
+    assert last.endswith("the error is at the end") and len(last) == REASON_CHARS + 2 and last.startswith("- …")
+    assert ask("没有原因", []) == "没有原因"
+    assert len(ask("很多：", [f"r{i}" for i in range(40)]).split("\n")) == 13  # at most twelve reasons

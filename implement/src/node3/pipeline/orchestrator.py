@@ -6,6 +6,9 @@ Every run starts from scratch in ``<out>/tasks/...`` (the staging package); repo
 ``<out>/runs/<slug>/`` (never into the task directory, whose Markdown is frozen):
 verification_report.md, gate_report.json, and run.json (latest) / run.prev.json (the one
 before, for comparison). No database, no queue.
+
+Every run leaves these reports, also when there is no Docker to verify in. The task directory is written
+to in one case only: all seven gates passed, the six that run code in Docker (verdict VERIFIED).
 """
 
 from __future__ import annotations
@@ -14,23 +17,23 @@ import datetime as dt
 import json
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from node3 import __version__
 from node3.agents import AgentBackend, MockBackend, OutputScopeError
 from node3.gates.repair import RepairBudget, digest
-from node3.gates.runner import GateRunner, load_ir
+from node3.gates.runner import GATE_NAMES, GateRunner, load_ir
 from node3.gates.sandbox import DockerExecutor, Executor, HostExecutor, LocalRunner, SSHRunner, docker_available
 from node3.pipeline.env_builder import build_environment
 from node3.pipeline.names import FIXED, MANIFEST, is_archive
 from node3.pipeline.render import package_hash
-from node3.pipeline.report import write_reports
+from node3.pipeline.report import redact, write_reports
 from node3.pipeline.spec_compiler import CompiledSpec, SpecError, compile_spec, load_owned, sha256_file
 from node3.pipeline.synthesizer import read_manifest, synthesize, write_manifest
 from node3.pipeline.writeback import WriteBackRefused, write_back
 from node3.profiles import DEFAULT_PROFILE, Profile, get_profile
-from node3.schemas import AuditFinding, GateReport, GateResult, HumanTicket, StageRecord
+from node3.schemas import AuditFinding, GateReport, GateResult, HumanTicket, StageRecord, ask
 
 
 @dataclass
@@ -79,10 +82,9 @@ def decide(rep: GateReport) -> str:
         return "NEEDS_ENGINEER"
     if any(t.audience == "expert" for t in rep.tickets) or any(g.status in ("FAIL", "ERROR") for g in rep.gates):
         return "NEEDS_EXPERT"
-    runtime = [g for g in rep.gates if g.gate != "static_check"]
-    if runtime and all(g.mode == "docker" and g.status in ("PASS", "WARN") for g in runtime):
-        return "VERIFIED"
-    return "VERIFIED_PENDING_SANDBOX"
+    # VERIFIED: every one of the seven gates really ran and passed, and all that run code ran in Docker
+    done = {g.gate for g in rep.gates if g.status in ("PASS", "WARN") and (g.mode == "docker" or g.gate == "static_check")}
+    return "VERIFIED" if done == set(GATE_NAMES.values()) else "VERIFIED_PENDING_SANDBOX"
 
 
 def _dry_run_gates(gr: GateRunner) -> None:
@@ -106,11 +108,13 @@ def emit(rep: GateReport, ir, profile: Profile, cfg: RunConfig) -> Path:
     """Write the reports of one run (outside the task directory) and rotate run.json."""
     d = report_dir(cfg.out_root, rep.task)
     d.mkdir(parents=True, exist_ok=True)
-    write_reports(rep, ir, profile, d, site_config={**cfg.run_env, **cfg.build_args})
+    site = {**cfg.run_env, **cfg.build_args}
+    write_reports(rep, ir, profile, d, site_config=site)
     run = d / "run.json"
     if run.exists():
         shutil.copyfile(run, d / "run.prev.json")
-    run.write_text(json.dumps(rep.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    run.write_text(redact(json.dumps(rep.model_dump(mode="json"), indent=2, ensure_ascii=False), site) + "\n",
+                   encoding="utf-8")
     return d
 
 
@@ -123,12 +127,13 @@ def _blocked(findings: list[AuditFinding], profile: Profile, slug: str, cfg: Run
     if by_owner["expert"]:
         tickets.append(HumanTicket(
             id="T01", audience="expert", title="提交内容有缺少或说不清的地方，还不能生成任务包",
-            question="请补充或改正以下内容后重新提交（修改 Markdown 需要重新送审）：", evidence=by_owner["expert"],
+            question=ask("请补充或改正以下内容后重新提交（修改 Markdown 需要重新送审）：", by_owner["expert"]),
+            evidence=by_owner["expert"],
             options=["修改任务文件夹里的材料后重跑 node3", "元数据可以写进 proposal.yaml（不是 Markdown，不影响提案批准）"]))
     if by_owner["engineer"]:
         tickets.append(HumanTicket(
             id=f"T{len(tickets) + 1:02d}", audience="engineer", title="专家已说清楚要求，缺的代码由项目组补写",
-            question="以下内容由项目组补写（都不是 Markdown，不影响提案批准），写好放进任务文件夹后重跑：",
+            question=ask("以下内容由项目组补写（都不是 Markdown，不影响提案批准），写好放进任务文件夹后重跑：", by_owner["engineer"]),
             evidence=by_owner["engineer"]))
     return GateReport(task=slug, profile=profile.name, sandbox=cfg.sandbox, stages=stages,
                       verdict="NEEDS_EXPERT" if by_owner["expert"] else "NEEDS_ENGINEER",
@@ -141,7 +146,7 @@ def _engineer(cs: CompiledSpec, profile: Profile, cfg: RunConfig, stages: list[S
     return GateReport(task=cs.ir.meta.slug, profile=profile.name, sandbox=cfg.sandbox, verdict="NEEDS_ENGINEER",
                       stages=stages, audit=cs.audit, ir_hash=cs.ir_hash, package_dir=str(pkg or ""),
                       created_at=_now(), node3_version=__version__,
-                      tickets=[HumanTicket(id="T01", audience="engineer", title=title, question=question,
+                      tickets=[HumanTicket(id="T01", audience="engineer", title=title, question=ask(question, evidence or []),
                                            evidence=evidence or [], options=options or [])])
 
 
@@ -206,7 +211,12 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
     owned = read_manifest(pkg).get("generated", {})
     expected = {rel: digest(pkg / rel) for rel in owned}
     t0 = time.time()
-    ex = make_executor(pkg, cfg)
+    unavailable = ""
+    try:
+        ex = make_executor(pkg, cfg)
+    except SandboxUnavailable as exc:  # check what needs no sandbox, record the plan, and say so in the report
+        unavailable = str(exc)
+        ex = make_executor(pkg, replace(cfg, sandbox="dry-run"))
     gr = GateRunner(pkg, profile, ex, cfg.backend or MockBackend(), ir, RepairBudget(total=cfg.max_repairs))
     if ex.mode == "dry-run":
         g1 = gr.g1_static()
@@ -225,8 +235,15 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
     if drift:
         out.tickets.append(HumanTicket(id=f"T{len(out.tickets) + 1:02d}", audience="engineer",
                                        title="门禁运行期间生成文件被改动",
-                                       question="以下文件在门禁期间变化，且不是修复器所为；结论不可信，未更新清单：",
+                                       question=ask("以下文件在门禁期间变化，且不是修复器所为；结论不可信，未更新清单：", drift),
                                        evidence=drift))
+    if unavailable:
+        where = f"ssh {cfg.docker_ssh}" if cfg.docker_ssh else "这台机器"
+        out.tickets.append(HumanTicket(
+            id=f"T{len(out.tickets) + 1:02d}", audience="engineer", title="没有可用的 Docker，任务包没有得到验证",
+            question=f"{where}上没有可用的 Docker（{unavailable}），所以需要运行代码的六项门禁都没有运行，只做了静态检查。"
+                     "请在装有 Docker 的机器上重跑，或用 --docker-ssh 指定一台。",
+            options=["在装有 Docker 的机器上重跑", "用 --docker-ssh user@host 指定一台有 Docker 的机器"]))
     rep = GateReport(task=pkg.name, profile=profile.name, sandbox=ex.mode, ir_hash=cs.ir_hash if cs else "",
                      package_hash=package_hash(pkg), package_dir=str(pkg), verdict="VERIFIED_PENDING_SANDBOX",
                      kept=[rel for rel in FIXED if owned and rel not in owned and (pkg / rel).is_file()],
@@ -253,12 +270,11 @@ def run(source: Path, cfg: RunConfig, report: bool = True) -> GateReport:
     return gate_package(pkg, cfg, stages, cs, report=report)
 
 
-WRITABLE = ("VERIFIED", "VERIFIED_PENDING_SANDBOX")
-
-
 def implement(task_dir: Path, cfg: RunConfig) -> GateReport:
     """Sci2Env Node 3: run the pipeline on a task directory, then write the verified runtime files
-    back into it (only node3's own non-Markdown files; see pipeline/writeback.py)."""
+    back into it (only node3's own non-Markdown files; see pipeline/writeback.py). Nothing is written
+    unless the verdict is VERIFIED: a host run or a dry-run proves nothing about isolation, and what
+    lands in the task directory is committed to the expert's pull request."""
     profile = get_profile(cfg.profile)
     if not profile.frozen_markdown:
         raise ValueError(f"profile {profile.name!r} rewrites Markdown; implement writes in place and needs sci2env")
@@ -266,7 +282,7 @@ def implement(task_dir: Path, cfg: RunConfig) -> GateReport:
     rep = run(task_dir, cfg, report=False)
     rep.task_dir = str(task_dir)
     t0 = time.time()
-    if rep.verdict in WRITABLE and rep.package_dir:
+    if rep.verdict == "VERIFIED" and rep.package_dir:
         try:
             rep.written_back = write_back(Path(rep.package_dir), task_dir)
             n_rm = sum(f.startswith("-") for f in rep.written_back)
@@ -280,8 +296,12 @@ def implement(task_dir: Path, cfg: RunConfig) -> GateReport:
             rep.tickets.append(HumanTicket(id=f"T{len(rep.tickets) + 1:02d}", audience="engineer",
                                            title="写回后核对不一致，任务目录已有改动" if exc.written
                                            else "写回被拒绝，任务目录未改动",
-                                           question="写回以后的核对没有通过（请用 git 还原任务目录后重跑）：" if exc.written
-                                           else "写回前的检查没有通过：", evidence=exc.problems))
+                                           question=ask("写回以后的核对没有通过（请用 git 还原任务目录后重跑）：" if exc.written
+                                                        else "写回前的检查没有通过：", exc.problems),
+                                           evidence=exc.problems))
+    elif rep.verdict == "VERIFIED_PENDING_SANDBOX":
+        rep.stages.append(StageRecord(stage="WriteBack", status="skipped",
+                                      detail=f"没有在 Docker 里验证（sandbox={rep.sandbox}），只有 VERIFIED 才写回"))
     else:
         rep.stages.append(StageRecord(stage="WriteBack", status="skipped", detail=f"verdict {rep.verdict}"))
     rep.stages.append(StageRecord(stage="ReportGenerator", status="ok", detail=rep.verdict))
@@ -296,3 +316,5 @@ def implement(task_dir: Path, cfg: RunConfig) -> GateReport:
 
 
 EXIT_CODES = {"VERIFIED": 0, "VERIFIED_PENDING_SANDBOX": 0, "NEEDS_ENGINEER": 1, "NEEDS_EXPERT": 2}
+# implement promises files in the task directory: without Docker there are none, and that is not a success
+IMPLEMENT_EXIT_CODES = {**EXIT_CODES, "VERIFIED_PENDING_SANDBOX": 3}
