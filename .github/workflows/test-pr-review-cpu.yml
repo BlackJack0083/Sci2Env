@@ -1,0 +1,24 @@
+name: PR review and Harbor CPU smoke
+on:
+  push:
+    branches: [test/pr-review-harbor-cpu]
+permissions:
+  contents: read
+jobs:
+  reviews:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - name: Exercise the review transitions
+        working-directory: tests
+        run: ../.venv/bin/python -m unittest -v test_pr_review test_review_labels test_checks_passed
+  sandbox:
+    uses: ./.github/workflows/validate-task-auto.yml
+    with:
+      head: ${{ github.sha }}
+      task: tests/fixtures/sandbox-photometry
+      backend: docker
