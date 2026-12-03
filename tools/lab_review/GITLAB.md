@@ -31,3 +31,24 @@
 向已有批准记录和完整任务包的 MR 新发一条 `/review`。确认 submit 作业退出后沙盒仍在运行。collect 作业应更新 bot 的同一条占位评论，显示受检 SHA、运行编号和各项反馈。重复投递同一 note ID 应复用原运行。过期提交的结果归档并标记为过期；失败和 rubric 未通过分别显示。
 
 [GitLab pipeline triggers](https://docs.gitlab.com/ci/triggers/) · [评论事件](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) · [Pipeline schedules](https://docs.gitlab.com/ci/pipelines/schedules/)
+
+## 提案实现与写回
+
+在同一项目中沿用 `tasks/<domain>/<field>/<task>/`。上述 webhook 和 schedule 同时驱动
+`proposal-implement` 和 `collect-implementations`。收到**新发布**的已批准裁决 bot 评论时自动提交。
+已批准的 MR 也可以由 Developer 及以上成员评论 `/proposal-implement` 重试。
+单独贴标签或发表尚未裁决的批准命令都不会启动实现。提案裁决记录由提案评审端生成。
+
+- Runner 从批准记录锁定任务目录、MR 的 SHA 和来源分支，从受保护的 CI 提交读取 #4 的 CLI。
+  H Sysbox 在临时副本执行 `node3 implement --profile sci2env --reviewed-markdown --sandbox docker`。
+  H 输入和结果放在已有 S3 根前缀下的 `gitlab/<project-id>/implementations/<mr-iid>/<note-id>/`。
+  收取结果沿用前面的定时作业配置，各 phase 沙盒租期为 90 分钟。
+- 模型沿用 #4 的 `SCI2ENV_MODEL`（例如 `ecnu-max`）、`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL_KEY` 和可选的 `SCI2ENV_MODEL_REVISION`。
+  如任务镜像的构建依赖内网 PyPI，可以传入 #4 已支持的 `NODE3_PIP_INDEX_URL` 和 `NODE3_PIP_TRUSTED_HOST`。
+  使用前述已固化的 Harbor 镜像；其 Python 环境已经包含 node3 的运行依赖。
+  相似度检查也用该索引安装 scikit-learn==1.6.1。写回后按原 Harbor 流程从已提交的 Dockerfile 重建；该构建需要能访问 Dockerfile 使用的依赖源。node3 的构建参数不会自动成为 Harbor 的构建参数。
+- `SCI2ENV_GITLAB_TOKEN` 对应的 bot 还需要有向本项目未保护 MR 来源分支推送的权限（例如项目 Developer，token 的 api scope）。
+  生成沙盒仅收到模型配置和限时的 S3 对象 URL。写回前 Runner 重新核对批准、版本、七项门禁、文件所有权和实际 Git 差异。
+- 写回后，下一轮定时回收见到新的 MR head 时，单独对该提交运行静态检查、相似度检查、镜像构建和 Harbor Oracle/NOP。
+  当前 H 使用 CPU，其他计算后端报告需处理。实现失败时原 MR 评论列出 CLI 返回的专家或工程待办。
+  `/review` 继续单独触发。此流程不自动合并 MR。

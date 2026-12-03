@@ -55,9 +55,9 @@ class Store:
                 return None
             raise
 
-    def url(self, action, key):
+    def url(self, action, key, *, minutes=LIFETIME_MINUTES):
         return self.client.generate_presigned_url(action, Params=self.target(key),
-                                                 ExpiresIn=LIFETIME_MINUTES * 60 + START_TIMEOUT)
+                                                 ExpiresIn=minutes * 60 + START_TIMEOUT)
 
     def keys(self, prefix):
         pages = self.client.get_paginator("list_objects_v2").paginate(
@@ -82,11 +82,11 @@ class Sandbox:
         return requests.request(method, self.base + path, auth=self.auth, params={"project": self.project},
                                 allow_redirects=False, timeout=25, **kwargs)
 
-    def create(self, name):
+    def create(self, name, *, minutes=LIFETIME_MINUTES):
         r = self.api("POST", "/sandboxes", json={
             "name": name, "image": {"uri": os.environ["SCI2ENV_SANDBOX_IMAGE"]},
             "entrypoint": ["sleep", "infinity"], "extensions": {"runtime": "sysbox"},
-            "resources": {"cpu": "2", "memory": "4Gi"}, "lifecycleMinutes": LIFETIME_MINUTES,
+            "resources": {"cpu": "2", "memory": "4Gi"}, "lifecycleMinutes": minutes,
         })
         r.raise_for_status()
         return r.json()["id"]
@@ -153,7 +153,7 @@ def pin(pr, sha, head_ref=None):
         raise ValueError("PR head differs from the requested SHA")
 
 
-def package(sha, task):
+def package(sha, task, *, proposal=False):
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*", task):
         raise ValueError("Invalid SHA or task directory")
     entries = git("ls-tree", "-rz", f"{sha}:{task}").split(b"\0")[:-1]
@@ -163,7 +163,9 @@ def package(sha, task):
         if meta.split()[0] not in (b"100644", b"100755"):
             raise ValueError("Task inputs must be regular files")
         names.add(name)
-    if not {b"task.toml", b"instruction.md"} <= names or not any(n.startswith(b"tests/") for n in names):
+    if b"instruction.md" not in names:
+        raise ValueError("Missing instruction.md")
+    if not proposal and (b"task.toml" not in names or not any(n.startswith(b"tests/") for n in names)):
         raise ValueError("Expected an implemented Harbor task at the pinned SHA")
     return git("archive", "--format=tar.gz", f"{sha}:{task}")
 

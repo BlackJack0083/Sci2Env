@@ -56,25 +56,35 @@ class GitLab:
         return r.json()["id"]
 
 
-def review_event(payload, project):
+def note_event(payload, project):
     attr = payload.get("object_attributes", {})
     if (payload.get("object_kind") != "note" or payload.get("project", {}).get("id") != project
             or attr.get("noteable_type") != "MergeRequest" or attr.get("system")
-            or attr.get("action", "create") != "create" or attr.get("note", "").strip() != "/review"):
+            or attr.get("action", "create") != "create"):
         return None
     mr = payload["merge_request"]
     return int(mr["iid"]), int(attr["id"]), mr["last_commit"]["id"]
 
 
-def approval(notes, proposal_bot):
+def review_event(payload, project):
+    if payload.get("object_attributes", {}).get("note", "").strip() == "/review":
+        return note_event(payload, project)
+
+
+def approval_note(notes, proposal_bot):
     """Match the latest trusted proposal round, including a superseding revision."""
     for note in notes:
         line = note["body"].partition("\n")[0]
         if note["author"]["id"] == proposal_bot and line.startswith(PROPOSAL) and line.endswith(" -->"):
             record = json.loads(line[len(PROPOSAL):-4])
             if record["state"] in DECISIONS:
-                return record if record["state"] == "approved" else None
+                return (note, record) if record["state"] == "approved" else None
     return None
+
+
+def approval(notes, proposal_bot):
+    latest = approval_note(notes, proposal_bot)
+    return latest[1] if latest else None
 
 
 def approved_task(record, sha):

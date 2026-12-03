@@ -29,3 +29,22 @@ collect-reviews:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
   script:
     - uv run --script tools/gitlab_review.py collect
+
+# A trusted proposal approval starts implementation. A developer can retry it
+# with /proposal-implement on the same MR. The schedule collects the H result,
+# publishes the verified patch, and validates the published revision.
+proposal-implement:
+  extends: .lab-review
+  resource_group: scienv-implement-dispatch
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+  script:
+    - uv run --script tools/gitlab_implement.py submit
+
+collect-implementations:
+  extends: .lab-review
+  resource_group: scienv-implement-dispatch
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+  script:
+    - uv run --script tools/gitlab_implement.py collect
