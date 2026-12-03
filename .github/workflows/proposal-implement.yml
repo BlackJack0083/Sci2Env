@@ -57,10 +57,6 @@ jobs:
           fi
           uv run --locked --python 3.12 python .github/scripts/proposal_implement.py resolve
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
-          if [[ ! -f implement/pyproject.toml ]]; then
-            echo "::error::默认分支尚无 implement/ CLI；合入 #4 后可在此 PR 评论 /proposal-implement 重试。"
-            exit 1
-          fi
 
   generate:
     needs: resolve
@@ -110,11 +106,6 @@ jobs:
           print("url=" + config["endpoint"])
           print("revision=" + config["model_revision"])
           PY
-          if [[ -f implement/uv.lock ]]; then
-            uv sync --locked --project implement --python 3.12
-          else
-            uv sync --project implement --python 3.12
-          fi
       - name: Implement and verify in Docker
         working-directory: platform
         env:
@@ -123,7 +114,7 @@ jobs:
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION || steps.config.outputs.revision }}
           SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
         run: |
-          implement/.venv/bin/node3 implement "$GITHUB_WORKSPACE/input/$TASK" \
+          PYTHONPATH=implement/src .venv/bin/python -m node3 implement "$GITHUB_WORKSPACE/input/$TASK" \
             --profile sci2env --reviewed-markdown --sandbox docker --out "$RUNNER_TEMP/node3"
       - name: Collect implementation result
         if: "!cancelled() && steps.config.outcome == 'success'"

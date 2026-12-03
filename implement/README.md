@@ -10,11 +10,16 @@
 
 工作流使用 `node3 implement --reviewed-markdown`。此模式从任务路径、已审 Markdown 和配套任务文件编译，忽略任务根目录的 `task_spec.yaml` 与 `proposal.yaml` 覆盖项。
 
-## 安装
+## 从仓库根目录运行
+
+与提案评审共用仓库根目录的 Python 环境。以下命令同步依赖并对自带的样题做预检，可直接复制运行。
 
 ```bash
-pip install ./implement          # 需要 Python 3.10 或更新
+PYTHONPATH=implement/src uv run --locked python -m node3 precheck \
+  implement/examples/tasks/mathematical-and-physical-sciences/mechanics/ringdown-modal-inversion
 ```
+
+下表用 `node3` 简写 `PYTHONPATH=implement/src uv run --locked python -m node3`。
 
 写回需要 Docker。`--sandbox host` 是在本机试跑（不隔离，只能跑信得过的材料），`--sandbox dry-run` 只列出将要执行的 docker 命令。这两种方式结论最多是 `VERIFIED_PENDING_SANDBOX`，不写回。
 
@@ -48,11 +53,13 @@ pip install ./implement          # 需要 Python 3.10 或更新
 设了 `SCI2ENV_MODEL` 和 `SCI2ENV_MODEL_URL` 就启用模型，变量名和 `proposal-implement.yml` 传进来的一致：
 
 ```bash
+export TASK_DIR=implement/examples/tasks/mathematical-and-physical-sciences/mechanics/ringdown-modal-inversion
 export SCI2ENV_MODEL=<模型名>
 export SCI2ENV_MODEL_URL=https://<网关>/v1          # 基地址，或完整的请求地址
 export SCI2ENV_MODEL_KEY=<密钥>                     # 网关允许匿名请求时不用设
 export SCI2ENV_MODEL_REVISION=<版本>                # 可选
-node3 implement tasks/<domain>/<field>/<task> --profile sci2env --sandbox docker --out build
+PYTHONPATH=implement/src uv run --locked python -m node3 implement "$TASK_DIR" \
+  --profile sci2env --reviewed-markdown --sandbox docker --out build
 ```
 
 | 变量 | 说明 |
@@ -131,8 +138,7 @@ node3 implement tasks/<domain>/<field>/<task> --profile sci2env --sandbox docker
 `examples/tasks/` 有两道示例题，题目和作者都是虚构的，只用来测试。
 
 ```bash
-pip install "./implement[dev,example]"
-cd implement && python3 -m pytest tests -q
+PYTHONPATH=implement/src uv run --locked --with pytest --with numpy --with scipy python -m pytest implement/tests -q
 ```
 
 ## 许可证和来源
