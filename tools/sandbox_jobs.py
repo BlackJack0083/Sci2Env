@@ -31,12 +31,12 @@ START_TIMEOUT = 180
 
 
 class Store:
-    def __init__(self):
+    def __init__(self, namespace="reviews"):
         url = urlsplit(os.environ["SCI2ENV_TRIAL_STORE"])
         if url.scheme != "s3" or not url.netloc:
             raise ValueError("Expected SCI2ENV_TRIAL_STORE=s3://bucket/prefix")
         self.bucket = url.netloc
-        self.prefix = (url.path.strip("/") + "/reviews/").lstrip("/")
+        self.prefix = f"{url.path.strip('/')}/{namespace}/".lstrip("/")
         self.client = boto3.client("s3", endpoint_url=os.environ["SCI2ENV_S3_ENDPOINT"],
                                    region_name=os.getenv("AWS_DEFAULT_REGION", "us-east-1"),
                                    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
@@ -59,11 +59,17 @@ class Store:
         return self.client.generate_presigned_url(action, Params=self.target(key),
                                                  ExpiresIn=LIFETIME_MINUTES * 60 + START_TIMEOUT)
 
-    def requests(self, prefix):
+    def keys(self, prefix):
         pages = self.client.get_paginator("list_objects_v2").paginate(
             Bucket=self.bucket, Prefix=self.prefix + prefix)
-        return [i["Key"][len(self.prefix):-len("/request.json")] for p in pages
-                for i in p.get("Contents", []) if i["Key"].endswith("/request.json")]
+        return (i["Key"][len(self.prefix):] for p in pages for i in p.get("Contents", []))
+
+    def requests(self, prefix):
+        return [key.removesuffix("/request.json") for key in self.keys(prefix)
+                if key.endswith("/request.json")]
+
+    def remove(self, key):
+        self.client.delete_object(**self.target(key))
 
 
 class Sandbox:
@@ -141,8 +147,8 @@ def git(*args):
     return subprocess.check_output(["git", "-C", ROOT, *args])
 
 
-def pin(pr, sha):
-    remote = git("ls-remote", "origin", f"refs/pull/{pr}/head").decode().split()
+def pin(pr, sha, head_ref=None):
+    remote = git("ls-remote", "origin", head_ref or f"refs/pull/{pr}/head").decode().split()
     if not remote or remote[0] != sha:
         raise ValueError("PR head differs from the requested SHA")
 
@@ -179,9 +185,9 @@ def reserve(key, job, store):
         return True
 
 
-def submit(args, store, h):
+def submit(args, store, h, *, head_ref=None):
     key = f"{args.pr}/{args.request}"
-    pin(args.pr, args.sha)
+    pin(args.pr, args.sha, head_ref)
     archive = package(args.sha, args.task)
     rubric = (ROOT / "rubrics/task-implementation.toml").read_text().replace(
         "{{TASK_SLUG}}", args.task.split("/")[-1]).replace("{{TASK_PATH}}", args.task)

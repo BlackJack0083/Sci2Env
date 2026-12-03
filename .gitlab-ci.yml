@@ -1,0 +1,31 @@
+# Comment webhooks target the protected controller branch. Only the task tree
+# comes from the MR; the runner executes the controller from this branch.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED != "true" || $CI_COMMIT_BRANCH == null'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE != "trigger" && $CI_PIPELINE_SOURCE != "schedule"'
+      when: never
+    - if: '$SCI2ENV_GITLAB_REVIEW_REF && $CI_COMMIT_BRANCH == $SCI2ENV_GITLAB_REVIEW_REF'
+    - if: '($SCI2ENV_GITLAB_REVIEW_REF == null || $SCI2ENV_GITLAB_REVIEW_REF == "") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+.lab-review:
+  tags: [scienv-internal]
+  resource_group: scienv-review-dispatch
+  variables:
+    GIT_DEPTH: "0"
+
+submit-review:
+  extends: .lab-review
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+  script:
+    - uv run --script tools/gitlab_review.py submit
+
+# Each schedule invocation collects what has finished and exits immediately.
+collect-reviews:
+  extends: .lab-review
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+  script:
+    - uv run --script tools/gitlab_review.py collect
