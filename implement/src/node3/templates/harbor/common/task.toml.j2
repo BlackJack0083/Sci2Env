@@ -1,0 +1,50 @@
+{% if canary %}
+# {{ canary }}
+{% endif %}
+schema_version = "1.4"
+artifacts = [{% for a in artifacts %}{{ a|toml }}{% if not loop.last %}, {% endif %}{% endfor %}]
+
+[task]
+name = {{ task_name|toml }}
+description = {{ meta.description|toml }}
+authors = [{% for a in meta.authors %}{ name = {{ a.name|toml }}, email = {{ a.email|toml }} }{% if not loop.last %}, {% endif %}{% endfor %}]
+keywords = [{% for k in meta.keywords %}{{ k|toml }}{% if not loop.last %}, {% endif %}{% endfor %}]
+
+[metadata]
+{% if meta.authors %}
+author_name = {{ meta.authors[0].name|toml }}
+author_email = {{ meta.authors[0].email|toml }}
+author_organization = {{ meta.authors[0].organization|toml }}
+author_profile = {{ meta.authors[0].profile|toml }}
+{% endif %}
+domain = {{ domain|toml }}
+field = {{ field|toml }}
+subfield = {{ meta.subfield|toml }}
+tags = [{% for t in meta.tags %}{{ t|toml }}{% if not loop.last %}, {% endif %}{% endfor %}]
+{% if meta.expert_time_estimate_hours is not none %}
+expert_time_estimate_hours = {{ meta.expert_time_estimate_hours }}
+{% endif %}
+relevant_experience = {{ meta.relevant_experience|toml }}
+conflicts_of_interest = {{ meta.conflicts_of_interest|toml }}
+
+[verifier]
+timeout_sec = {{ verifier_timeout|float }}
+environment_mode = "separate"
+
+[verifier.environment]
+network_mode = "no-network"
+cpus = {{ vres.cpus|num }}
+memory_mb = {{ vres.memory_mb }}
+storage_mb = {{ vres.storage_mb }}
+gpus = {{ vres.gpus }}
+
+[agent]
+timeout_sec = {{ agent_timeout|float }}
+
+[environment]
+build_timeout_sec = 1800.0
+cpus = {{ res.cpus|num }}
+memory_mb = {{ res.memory_mb }}
+storage_mb = {{ res.storage_mb }}
+gpus = {{ res.gpus }}
+network_mode = {{ agent_network|toml }}

@@ -1,0 +1,10 @@
+#!/bin/bash
+{% if canary %}
+# {{ canary }}
+{% endif %}
+# Verifier entrypoint: structured reward (node3_emit_reward.py writes the flat numeric reward file), CTRF report.
+mkdir -p /logs/verifier
+python3 /tests/node3_grade.py --reward structured || exit 2
+python3 /tests/node3_emit_reward.py || exit 2
+python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/node3_test_outputs.py -rA || true
+exit 0

@@ -1,0 +1,25 @@
+## Difficulty
+
+{{ difficulty }}
+
+## Reference solution
+
+{{ solution }}
+
+## Verification
+
+{{ verification }}
+{% if checks %}
+
+{% if lang == "zh" %}
+### 验收检查
+{% else %}
+### Acceptance checks
+{% endif %}
+
+| Check | Kind | Tolerance | Rationale |
+|---|---|---|---|
+{% for c in checks %}
+| `{{ c.id }}` | {{ c.kind }} | {{ c.tolerance_text }} | {{ (c.rationale or "-") | replace("|", "\\|") }} |
+{% endfor %}
+{% endif %}

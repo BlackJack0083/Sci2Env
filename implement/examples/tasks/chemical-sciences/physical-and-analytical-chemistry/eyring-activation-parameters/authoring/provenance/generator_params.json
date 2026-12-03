@@ -1,0 +1,36 @@
+{
+  "noise_rel": 0.007,
+  "reactions": {
+    "r01": {
+      "dH_kJ_per_mol": 69.542,
+      "dS_J_per_mol_K": -90.04,
+      "n_points": 10
+    },
+    "r02": {
+      "dH_kJ_per_mol": 61.616,
+      "dS_J_per_mol_K": 6.94,
+      "n_points": 10
+    },
+    "r03": {
+      "dH_kJ_per_mol": 70.479,
+      "dS_J_per_mol_K": -85.95,
+      "n_points": 7
+    },
+    "r04": {
+      "dH_kJ_per_mol": 90.247,
+      "dS_J_per_mol_K": -56.99,
+      "n_points": 7
+    },
+    "r05": {
+      "dH_kJ_per_mol": 91.984,
+      "dS_J_per_mol_K": -73.9,
+      "n_points": 9
+    },
+    "r06": {
+      "dH_kJ_per_mol": 96.19,
+      "dS_J_per_mol_K": -32.52,
+      "n_points": 7
+    }
+  },
+  "seed": 20261202
+}

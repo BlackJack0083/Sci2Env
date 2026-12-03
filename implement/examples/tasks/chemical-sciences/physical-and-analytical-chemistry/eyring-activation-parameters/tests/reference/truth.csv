@@ -1,0 +1,13 @@
+reaction_id,quantity,value
+r01,dH_kJ_per_mol,69.542
+r01,dS_J_per_mol_K,-90.04
+r02,dH_kJ_per_mol,61.616
+r02,dS_J_per_mol_K,6.94
+r03,dH_kJ_per_mol,70.479
+r03,dS_J_per_mol_K,-85.95
+r04,dH_kJ_per_mol,90.247
+r04,dS_J_per_mol_K,-56.99
+r05,dH_kJ_per_mol,91.984
+r05,dS_J_per_mol_K,-73.90
+r06,dH_kJ_per_mol,96.190
+r06,dS_J_per_mol_K,-32.52
