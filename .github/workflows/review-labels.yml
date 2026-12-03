@@ -1,6 +1,7 @@
 name: Review Labels
 
-# Read native reviews on the current head and update the approval labels and final slot.
+# Parallel approvals follow the assigned reviewers across pushes. Current-head
+# checks gate invitations, and final acceptance covers the validated commit.
 on:
   workflow_call:
     inputs:
@@ -83,13 +84,14 @@ jobs:
         run: |
           state="$RUNNER_TEMP/review-state.json"
           python3 .github/scripts/pr_review.py "$PR" --output "$state"
-          jq -r 'select(.head) | "head=" + .head, "final=" + .slots.final, "approved=" + (.passed | tojson)' "$state" >> "$GITHUB_OUTPUT"
+          jq -r 'select(.head) | "head=" + .head, "final=" + .slots.final,
+            "reviewing=" + (.reviewing | tostring), "approved=" + (.passed | tojson)' "$state" >> "$GITHUB_OUTPUT"
 
       # As in TBS, only a double approval opens an empty final slot. Record the
       # choice before inviting so a rerun can recover a failed GitHub request.
       - name: Select final reviewer
         if: >-
-          steps.reviews.outputs.head != '' && steps.reviews.outputs.final == '' &&
+          steps.reviews.outputs.reviewing == 'true' && steps.reviews.outputs.final == '' &&
           contains(fromJSON(steps.reviews.outputs.approved || '[]'), 'domain') &&
           contains(fromJSON(steps.reviews.outputs.approved || '[]'), 'technical')
         env:
@@ -108,7 +110,7 @@ jobs:
           fi
           python3 .github/scripts/pr_review.py "$PR" --head "$HEAD_SHA" --output "$state"
           jq -e --arg d "$domain" --arg t "$technical" \
-            '.slots.final == "" and .slots.domain == $d and .slots.technical == $t
+            '.reviewing and .slots.final == "" and .slots.domain == $d and .slots.technical == $t
              and (.passed | index("domain") != null and index("technical") != null)' "$state" >/dev/null || exit 0
           python3 .github/scripts/slot_marker.py set --repo "$REPO" --pr "$PR" --final "$reviewer"
           python3 .github/scripts/pr_review.py "$PR" --head "$HEAD_SHA" --output "$state"

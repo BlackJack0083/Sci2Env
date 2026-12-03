@@ -61,6 +61,14 @@ esac
                                env={**env, **extra}, check=True, capture_output=True)
                 return dict(line.split("=", 1) for line in (path / "out").read_text().splitlines())
 
+            # Previous approvals still appear while a new commit is being checked.
+            # A final slot cannot be filled if validation stops passing during selection.
+            snapshot()
+            state["reviewing"] = False
+            (path / "github-state.json").write_text(json.dumps(state))
+            run("Select final reviewer")
+            self.assertFalse(json.loads((path / "github-state.json").read_text())["slots"]["final"])
+            state["reviewing"] = True
             snapshot()
             run("Select final reviewer")
             output = run("Apply label changes")
@@ -81,9 +89,19 @@ esac
             writes = (path / "writes").read_text()
             self.assertIn("--remove-label technical review ✅", writes)
             self.assertIn("--add-label waiting on author", writes)
+            state.update(labels=["domain review ✅", "waiting on author"], changes_requested=False, pending=["bob"])
+            snapshot()
+            run("Apply label changes")
+            run("Restore outstanding parallel review requests")
+            edits = (path / "writes").read_text()[len(writes):]
+            self.assertIn("--remove-label waiting on author", edits)
+            self.assertIn("--add-label waiting on reviewer", edits)
+            self.assertIn("--add-reviewer bob", edits)
+            self.assertNotIn("domain review", edits)
+            self.assertNotIn("--add-reviewer alice", edits)
             # Proposal approval hands off an existing wait before any package reviewer is assigned.
             state.update(slots=dict.fromkeys(state["slots"], ""), passed=[], reviewing=False,
-                         changes_requested=False, labels=["waiting on reviewer"])
+                         changes_requested=False, labels=["waiting on reviewer"], pending=[])
             snapshot()
             self.assertEqual(run("Apply label changes"), {"current": "true"})
             writes = (path / "writes").read_text()

@@ -127,9 +127,9 @@ gpu_types = ["A100"]
 
 维护者在 [.github/reviewer-pool.yml](.github/reviewer-pool.yml) 配置实际 GitHub 用户名。领域、技术、终审分别需要能接受该仓库 review request 的不同人员，PR 作者会被排除。提案阶段的负责人可以在任务包阶段再次担任领域评审。领域池排除不合适人选后为空时，依次尝试领域后备池和技术池。分派优先选待审任务少的人，只统计开放 PR 当前的个人 review request，每人每条 PR 计一次。相同负载按用户名排序。
 
-1. 提案已批准、PR 处于 Ready 状态、当前 head 的任务包执行验证通过，这三个条件齐备后，同时邀请领域和技术评审。谁先到达不会改变结果。验收只采纳当前提交在最近一次转为 Ready 后收到的原生评审。受限于专用后端而尚未验证的任务继续等候。PR 评论中的 Reviewer slots 记录三项职责；名单缺失时 Check 的摘要显示待配置角色。补充名单后可从 **PR status and reviewer assignment → Run workflow** 指定 PR 重试。
-2. 两人分别使用 GitHub 原生 **Approve** 或 **Request changes**。标签显示各角色决定和当前等候方。两人批准同一提交后才邀请终审人；终审通过后，`scientific-pr-review` Check 成功。维护者决定合并。若要强制限制合并，在适用的 GitHub ruleset 中要求该 Check；应用到整个仓库前需考虑不走任务验收的基础设施 PR。
-3. 专家在原 PR 返修并写回后，按新提交重新验证和收集批准。撤销审批、换人、迟到的事件或重复运行时，默认分支上的工作流都会从 GitHub 重新读取本提交的原生 review。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login`；单独 `/reassign` 为本提交尚未作出决定的并行角色换人。点名的接替者须在对应池中。
+1. 提案获批、PR 处于 Ready 状态、当前提交的静态检查和执行验证都通过后，同时邀请领域和技术评审。PR 评论中的 Reviewer slots 记录三项职责。名单缺失时，补充名单后可从 **PR status and reviewer assignment → Run workflow** 重试。
+2. 两位评审人分别使用 GitHub 原生 **Approve** 或 **Request changes**。在同一轮任务包评审中，每个角色按现任评审人的最近一次有效决定计票。作者推送返修后，已批准角色的通过标签保留，新提交重新做自动检查。例如技术评审要求修改 Dockerfile，检查通过后会重新请求技术评审，领域评审此前的批准继续有效。评审被撤销或评审人换人时，工作流按当前分派和原生评审记录重新核对。重新送审提案或将 PR 转回草稿再转为 Ready 会开启新一轮。
+3. 两个角色都已批准、当前提交的检查通过后邀请终审人。终审人批准当前提交后，`scientific-pr-review` Check 成功，由维护者决定合并。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login` 调整分派；单独 `/reassign` 为尚未作出决定的并行角色换人。点名的接替者须在对应池中。若用 GitHub 规则强制合并条件，可要求验收 Check，并核对规则的适用范围及“新推送后撤销旧批准”设置。
 
 [checks-passed.yml](.github/workflows/checks-passed.yml) 在自动检查结束后汇总当前提交的静态检查、实现评审和执行验证，更新同一条 PR 状态评论。报告工作流写入受检提交后，用 PR 编号刷新汇总。提案获批、PR 已 Ready 且静态与执行两项检查通过后，首次并行分派领域和技术评审人。实现评审供人工参考。旧提交若只有执行结果，可用 `/check` 补记静态结果。[review-labels.yml](.github/workflows/review-labels.yml) 从原生 review 更新角色标签、终审邀请和人工验收 check。[reassign-reviewer.yml](.github/workflows/reassign-reviewer.yml) 单独处理换人命令。
 

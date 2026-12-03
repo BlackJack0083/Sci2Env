@@ -90,7 +90,35 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertFalse(self.sync()["reviewing"])
         self.assertFalse(pr_review.review_state("owner/repo", 1, "main", expected_head="abc"))
         self.valid = True
-        self.assertEqual(self.sync()["pending"], ["domain", "technical"])
+        self.assertEqual(self.sync()["passed"], ["domain", "technical"])
+        self.assertEqual(self.sync()["pending"], ["final"])
+
+    def test_only_requester_reviews_a_validated_dockerfile_fix(self):
+        self.vote("domain", "APPROVED")
+        self.vote("technical", "APPROVED")
+        before = self.vote("technical", "CHANGES_REQUESTED")
+        self.assertEqual(before["passed"], ["domain"])
+        self.assertTrue(before["changes_requested"])
+        self.assertEqual(before["pending"], [])
+
+        self.pr["head"]["sha"] = "dockerfile-fix"
+        self.valid = False
+        checking = self.sync()
+        self.assertEqual(checking["passed"], ["domain"])
+        self.assertEqual(checking["pending"], [])
+        self.assertFalse(checking["reviewing"])
+        self.assertFalse(checking["complete"])
+
+        self.valid = True
+        ready = self.sync()
+        self.assertFalse(ready["changes_requested"])
+        self.assertEqual(ready["pending"], ["technical"])
+        self.requests.add("technical")
+        self.assertEqual(self.sync()["pending"], [])
+        self.assertEqual(self.vote("technical", "APPROVED")["passed"], ["domain", "technical"])
+        self.valid = False
+        self.assertFalse(self.sync()["reviewing"])
+        self.assertFalse(self.sync()["complete"])
 
     def test_reassign_excludes_author_and_reconciles_roles(self):
         self.vote("domain", "APPROVED")
@@ -128,11 +156,13 @@ class ReuseTest(unittest.TestCase):
         def vote(i):
             return {"id": i, "event": "reviewed", "state": "approved", "commit_id": "same", "user": {"login": "alice"}}
         timeline = [vote(1), {"event": "ready_for_review"}]
-        self.assertEqual(pr_review.package_reviews(timeline, "same"), {})
+        self.assertEqual(pr_review.package_reviews(timeline, set()), {})
         timeline.append(vote(2))
-        self.assertEqual(pr_review.package_reviews(timeline, "same")["alice"]["state"], "APPROVED")
+        self.assertEqual(pr_review.package_reviews(timeline, set())["alice"]["state"], "APPROVED")
         timeline.append({"event": "review_dismissed", "dismissed_review": {"review_id": 2}})
-        self.assertEqual(pr_review.package_reviews(timeline, "same")["alice"]["state"], "DISMISSED")
+        self.assertEqual(pr_review.package_reviews(timeline, set())["alice"]["state"], "DISMISSED")
+        timeline.extend([vote(3), {"id": 31, "event": "commented"}])
+        self.assertEqual(pr_review.package_reviews(timeline, {31}), {})
 
     def test_only_reported_execution_checks_count(self):
         run = {"status": "completed", "conclusion": "success", "details_url": "https://github.com/o/r/actions/runs/52"}

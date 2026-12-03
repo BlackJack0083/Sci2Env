@@ -47,14 +47,15 @@ def review_time(review):
     return review.get("submitted_at") or "", review["id"]
 
 
-def package_reviews(timeline, head):
-    """Read native decisions from the current Ready period of this PR."""
+def package_reviews(timeline, start_comments):
+    """Read each reviewer's latest decision in this package review period."""
     latest = {}
     for event in timeline:
         kind = event["event"]
-        if kind in {"ready_for_review", "convert_to_draft"}:
+        if (kind in {"ready_for_review", "convert_to_draft"}
+                or (kind == "commented" and event["id"] in start_comments)):
             latest.clear()
-        elif kind == "reviewed" and event.get("commit_id") == head:
+        elif kind == "reviewed":
             state = event["state"].upper()
             if state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
                 login = event["user"]["login"].lower()
@@ -68,16 +69,19 @@ def package_reviews(timeline, head):
     return latest
 
 
-def verdict(slots, reviews):
+def verdict(slots, reviews, head):
     states = {s: reviews.get(slots[s], {}) for s in SLOTS}
     passed = {s for s in SLOTS[:2] if states[s].get("state") == "APPROVED"}
     parallel = len(passed) == 2
-    if parallel and states["final"].get("state") == "APPROVED":
+    if parallel and states["final"].get("state") == "APPROVED" and states["final"].get("commit_id") == head:
         if review_time(states["final"]) > max(review_time(states[s]) for s in SLOTS[:2]):
             passed.add("final")
     active = SLOTS if parallel else SLOTS[:2]
-    changes_requested = any(states[s].get("state") == "CHANGES_REQUESTED" for s in active)
-    return passed, changes_requested
+    # Once the author pushes a fix, invite the requester to confirm it. Their
+    # role remains unapproved until their next decisive review.
+    waiting_on_author = {s for s in active if states[s].get("state") == "CHANGES_REQUESTED"
+                         and states[s].get("commit_id") == head}
+    return passed, waiting_on_author
 
 
 def update_check(repo, head, complete, summary):
@@ -141,11 +145,20 @@ def review_state(repo, number, branch, command="", expected_head=None):
     reviewing = False
     changes_requested = False
     passed = set()
+    waiting_on_author = set()
     pending = []
     ready = proposal.get("state") == "approved" and not pr["draft"]
+    reviews = {}
+    if ready and markers:
+        # The proposal and the package share a PR. Earlier native reviews belong
+        # to the previous round, even when the same person later holds a slot.
+        start_comments = {proposal.get("source_comment"), markers[0][0]}
+        reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), start_comments)
+        passed, waiting_on_author = verdict(slots, reviews, head)
     if not ready or not mechanical_checks_pass(repo, head, proposal["path"]):
         if not markers and not current:
             return {}
+        passed.discard("final")  # Acceptance always requires green checks on the current head.
         summary = "等待有效的提案批准、Ready 状态和本提交的任务包验证。" if markers or current - WAIT_LABELS else ""
     elif not markers:
         if command:
@@ -153,11 +166,11 @@ def review_state(repo, number, branch, command="", expected_head=None):
         summary = "等待为本提交分派领域和技术评审人。"
         current &= WAIT_LABELS  # Retire the proposal wait before first package assignment.
     else:
-        reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), head)
         previous = slots.copy()
         if command:
-            parallel = verdict(slots, reviews)[0] >= set(SLOTS[:2])
+            parallel = passed >= set(SLOTS[:2])
             reassign(command, slots, proposal["path"].split("/")[2], author, repo, reviews, parallel)
+            passed, waiting_on_author = verdict(slots, reviews, head)
 
         # Reading a long timeline or selecting a replacement can span a push.
         latest = api(endpoint)
@@ -171,12 +184,11 @@ def review_state(repo, number, branch, command="", expected_head=None):
                     *[v for login in sorted(removed) for v in ("-f", f"reviewers[]={login}")])
             cmd_set(SimpleNamespace(repo=repo, pr=number, **slots))
         reviewing = True
-        passed, changes_requested = verdict(slots, reviews)
+        changes_requested = bool(waiting_on_author)
         parallel = passed >= set(SLOTS[:2])
         for slot in SLOTS if parallel else SLOTS[:2]:
             login = slots[slot]
-            if (login and slot not in passed and login not in requested
-                    and reviews.get(login, {}).get("state") != "CHANGES_REQUESTED"):
+            if login and slot not in passed and login not in requested and slot not in waiting_on_author:
                 pending.append(login)
         summary = " · ".join(f"{s}: {slots[s] or '待配置'} {'✅' if s in passed else ''}".strip() for s in SLOTS)
     return {"head": head, "draft": pr["draft"], "author": author, "slots": slots,
