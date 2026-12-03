@@ -9,7 +9,7 @@ answer; they stay in the verification report.
 
 managed_header is rewritten from harbor-framework/terminal-bench-science
 (tools/task-readme/generate.py), Copyright 2026 Harbor Framework Team, Apache License 2.0
-(LICENSE.tbs, THIRD_PARTY_NOTICES.md).
+(LICENSE.tbs, docs/proposal-implement.md).
 """
 
 from __future__ import annotations
