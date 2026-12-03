@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # @@CANARY@@
-"""Verifier runtime for an expert's own pytest files: run them once, write the result.
+"""Verifier runtime for pytest files (the expert's own, or the one node3 had written): run them once,
+write the result.
 
 Runs inside the separate, network-isolated verifier container. Every absolute path is resolved
 under $TASK_ROOT (unset in the container), so the same code also runs in node3's host sandbox.
@@ -9,6 +10,8 @@ Rules:
 * a deliverable is missing -> reward 0, the tests do not run;
 * every test passes -> reward 1; anything else (a failing test, or a test file that cannot even be
   imported because the hand-in is malformed) -> reward 0;
+* if the acceptance file gives points per test ("weights", they add up to 1): the reward is the sum of the
+  points of the tests that pass. A test that did not run earned nothing. With --reward binary: still 0 or 1;
 * pytest itself is broken or finds no test at all -> exit 2 without a result. That is a problem of
   the grader, never a 0 for the hand-in.
 
@@ -65,13 +68,14 @@ class Recorder:
         return (errors[0] if errors else (lines[-1].strip() if lines else ""))[:300]
 
 
-def outcome(kind, passed, message):
-    return {"kind": kind, "passed": passed, "score": 1.0 if passed else 0.0, "weight": 1.0, "evaluated": True,
+def outcome(kind, passed, message, weight=1.0):
+    return {"kind": kind, "passed": passed, "score": 1.0 if passed else 0.0, "weight": weight, "evaluated": True,
             "message": message}
 
 
 def grade(acc, reward_mode):
     missing = [a for a in acc["artifacts"] if not os.path.isfile(resolve(a))]
+    weights = acc.get("weights") or {}
     checks = {"contract": outcome("contract", not missing,
                                   "missing deliverable " + ", ".join(missing) if missing else "")}
     if not missing:
@@ -86,11 +90,18 @@ def grade(acc, reward_mode):
         if code != 0 and all(ok for ok, _ in rec.results.values()):
             raise RuntimeError("pytest ended with exit code %d although every test passed" % code)
         for cid, (ok, message) in rec.results.items():
-            checks[cid if cid != "contract" else "test_contract"] = outcome("test", ok, message)
+            checks[cid if cid != "contract" else "test_contract"] = outcome("test", ok, message, weights.get(cid, 1.0))
+        for cid in weights:
+            if cid not in checks:
+                checks[cid] = outcome("test", False, "did not run", weights[cid])
     passed = all(c["passed"] for c in checks.values())
+    reward = 1.0 if passed else 0.0
+    if weights and not passed and not missing and reward_mode != "binary":
+        earned = sum(w for cid, w in weights.items() if checks[cid]["passed"])
+        reward = min(round(earned, 6), 0.999999)  # only a hand-in that passes everything gets 1
     diags = [{"check_id": cid, "severity": "error", "message": c["message"], "key": None}
              for cid, c in sorted(checks.items()) if not c["passed"]]
-    return {"format": FORMAT, "reward_mode": reward_mode, "reward": 1.0 if passed else 0.0, "passed": passed,
+    return {"format": FORMAT, "reward_mode": reward_mode, "reward": reward, "passed": passed,
             "checks": checks, "sub_metrics": [], "diagnostics": diags}
 
 

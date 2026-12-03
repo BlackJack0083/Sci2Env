@@ -14,11 +14,12 @@ from pydantic import ValidationError
 
 from node3.agents import AgentBackend, MockBackend
 from node3.gates.fixtures import FixtureCase, build_cases, free_instances, judge
-from node3.gates.repair import FIXERS, RepairBudget, backend_repair, guarded, signature
+from node3.gates.repair import FIXERS, RepairBudget, guarded, signature
 from node3.gates.sandbox import Executor, VerifierRun
 from node3.gates.static_check import run_static_check
+from node3.pipeline.generate import generated
 from node3.pipeline.names import COMPILED_IR
-from node3.pipeline.synthesizer import build_track_a_context, build_track_b_context, read_manifest
+from node3.pipeline.synthesizer import read_manifest
 from node3.profiles import Profile
 from node3.schemas import GateResult, HumanTicket, RepairAttempt, RewardOutput, TaskSpecIR, ask
 
@@ -98,6 +99,10 @@ class GateRunner:
     def _by_script(self) -> bool:
         return self.ir is not None and self.ir.acceptance.mode == "script"
 
+    def _written_by_model(self, role: str) -> bool:
+        """A file a model wrote is the project team's to look at when it fails, never the expert's."""
+        return self.ir is not None and generated(self.ir)[role]
+
     @property
     def _reward_only(self) -> bool:
         """An expert's own test.sh grades: all it has to leave is the reward file."""
@@ -169,13 +174,7 @@ class GateRunner:
             return self._add(GateResult(gate="build", status="PASS", mode="docker", commands=cmds,
                                         summary="agent 镜像与评分镜像均构建成功", duration_s=dur,
                                         evidence={"log_tail": log[-2000:]}))
-        sig = signature("build", "docker-build", ["environment/Dockerfile", "tests/Dockerfile"])
-        if self.budget.allow(sig):
-            self.budget.spend(sig)
-            self.out.repairs.append(backend_repair(self.pkg, self.backend, len(self.out.repairs) + 1, "build", sig,
-                                                   "tests", build_track_b_context(self.ir) if self.ir else {},
-                                                   "docker build failed:\n" + log[-3000:]))
-        self._ticket("engineer", "镜像构建失败", "docker build 出现确定性错误（非网络抖动），请检查 Dockerfile 与依赖版本。",
+        self._ticket("engineer", "镜像构建失败", "docker build 失败（网络类错误已重试过）。请按下面的输出检查 Dockerfile、依赖版本和软件源。",
                      [log[-1500:]], ["修正依赖或基础镜像后重跑"])
         return self._add(GateResult(gate="build", status="FAIL", mode="docker", commands=cmds,
                                     failure_class="engineering", summary="镜像构建失败", duration_s=dur,
@@ -188,7 +187,7 @@ class GateRunner:
         t0 = time.time()
         arts = self.ex.info.artifacts
         cases = build_cases(self.ir, self.pkg, self.ex.work)
-        rows, bad_eng, bad_sci, warnings, commands = [], [], [], [], []
+        rows, bad_eng, bad_sci, bad_model, warnings, commands = [], [], [], [], [], []
         for case in cases:
             run = self.ex.run_verifier(f"fx-{case.id.strip('_')}", case.place(arts))
             commands += run.commands
@@ -197,12 +196,12 @@ class GateRunner:
                 msg = run.infra_error or f"评分没有产出结果（test.sh 退出码 {run.rc}）：{run.log.strip()[-200:]}"
                 bad_eng.append(f"{case.id}: {msg}")
                 rows.append({"id": case.id, "expect": case.expect, "ok": False, "reward": None, "failed": [],
-                             "auto": case.auto, "note": msg})
+                             "auto": case.auto, "note": msg, "about": case.note})
                 continue
             ok, why, failed = judge(case, det)
             row = {"id": case.id, "expect": case.expect, "ok": ok, "reward": det.get("reward"),
                    "passed": det.get("passed"), "failed": sorted(failed), "caught_by": sorted(case.caught_by),
-                   "auto": case.auto, "note": why or case.note}
+                   "auto": case.auto, "note": why or case.note, "want": case.want, "about": case.note}
             if case.id == "__median__":
                 free = free_instances(det)
                 row["free_instances"] = free
@@ -219,7 +218,9 @@ class GateRunner:
             if not ok:
                 # with table grading an automatic case tests node3's own grader; with a script, the expert's
                 node3s = case.auto and case.id != "__median__" and not self._by_script
-                (bad_eng if node3s else bad_sci).append(f"{case.id}: {why}")
+                models = case.id.startswith("node3_") or self._written_by_model("track_b")
+                (bad_model if models else bad_eng if node3s else bad_sci).append(f"{case.id}（{case.note}）: {why}" if models
+                                                                               else f"{case.id}: {why}")
         # grader determinism: grade the same deliverable twice
         probe = min(cases, key=lambda c: (c.expect != "pass", c.auto, c.source is None))
         a = self.ex.run_verifier("fx-repeat-1", probe.place(arts))
@@ -236,6 +237,15 @@ class GateRunner:
             return self._add(GateResult(gate="fixture_check", status="FAIL", mode=self.ex.mode,
                                         failure_class="engineering", evidence=evidence, commands=commands[:40],
                                         summary=f"{len(bad_eng)} 个评分程序问题", duration_s=dur))
+        if bad_model:
+            self._ticket("engineer", "模型写的评分脚本或样例有一边不对",
+                         "下面的样例，评分结果和预期不一样。评分脚本和样例里至少有一个是模型照 verification.md 写的："
+                         "对不上，说明有一边把验收标准理解错了，请对照验收标准看是哪一边。", bad_model + bad_sci,
+                         ["改正模型写的评分脚本或样例后重跑", "验收标准本身有歧义时，请专家说清楚"])
+            return self._add(GateResult(gate="fixture_check", status="FAIL", mode=self.ex.mode,
+                                        failure_class="engineering", evidence=evidence, commands=commands[:40],
+                                        summary=f"{len(bad_model) + len(bad_sci)} 个样例与预期不符（评分脚本或样例是模型写的）",
+                                        duration_s=dur))
         if bad_sci:
             if self._by_script:
                 self._ticket("expert", "样例和评分脚本对不上",
@@ -254,7 +264,9 @@ class GateRunner:
         return self._add(GateResult(gate="fixture_check", status=status, mode=self.ex.mode, evidence=evidence,
                                     commands=commands[:40], duration_s=dur,
                                     summary=f"{n} 个样例全部符合预期（{sum(1 for c in cases if not c.auto)} 个专家样例 + "
-                                            f"{sum(1 for c in cases if c.auto)} 个自动样例）；同一份答案两次评分一致"))
+                                            f"{sum(1 for c in cases if c.auto and c.want is None)} 个自动样例"
+                                            + (f" + {sum(1 for c in cases if c.want is not None)} 个模型样例，得分和预期逐一相同"
+                                               if any(c.want is not None for c in cases) else "") + "）；同一份答案两次评分一致"))
 
     # ------------------------------------------------------------------ G4 / G5 / G6
     def _agent_then_verify(self, label: str, solution: bool):
@@ -275,21 +287,14 @@ class GateRunner:
             return self._add(GateResult(gate="oracle", status="ERROR", mode=self.ex.mode, failure_class="infra",
                                         summary=agent.infra_error or ver.infra_error, evidence=ev, commands=cmds))
         if agent.rc != 0 or det is None:
-            owner = "solution" if agent.rc != 0 else "tests"
-            sig = signature("oracle", "crash", [owner])
-            if self.budget.allow(sig):
-                self.budget.spend(sig)
-                ctx = build_track_a_context(self.ir) if (self.ir and owner == "solution") else (
-                    build_track_b_context(self.ir) if self.ir else {})
-                self.out.repairs.append(backend_repair(self.pkg, self.backend, len(self.out.repairs) + 1, "oracle", sig,
-                                                       owner, ctx, (agent.log if owner == "solution" else ver.log)[-3000:]))
             what = "参考解运行失败" if agent.rc != 0 else "评分器没有产出结果"
             self._ticket("engineer", what, f"{what}（agent 退出码 {agent.rc}，评分退出码 {ver.rc}）。",
                          [(agent.log if agent.rc else ver.log)[-1200:]], ["修正后重跑"])
             return self._add(GateResult(gate="oracle", status="FAIL", mode=self.ex.mode, failure_class="engineering",
                                         summary=what, evidence=ev, commands=cmds))
         margins = self._margins(det)
-        ev.update({"reward": det["reward"], "passed": det["passed"], "margins": margins})
+        ev.update({"reward": det["reward"], "passed": det["passed"], "margins": margins,
+                   "failed": sorted(cid for cid, o in det["checks"].items() if not o["passed"])})
         if det["passed"] and det["reward"] == 1.0:
             worst = max((m["max_ratio"] for m in margins.values() if m["max_ratio"] is not None), default=None)
             summary = "参考解 reward = 1.0" + (f"；最差条目用掉容差的 {worst:.2f}×" if worst is not None else "")
@@ -299,6 +304,14 @@ class GateRunner:
                else f"{s['check_id']} {s['key']}: 未报告" for s in det.get("sub_metrics", []) if not s["passed"]]
         bad += [f"{cid}: {o.get('message')}" for cid, o in det["checks"].items()
                 if not o["passed"] and o["kind"] != "quantity"]
+        models = [name for role, name in (("track_a", "参考解"), ("track_b", "评分脚本")) if self._written_by_model(role)]
+        if models:
+            self._ticket("engineer", "参考解没有通过验收",
+                         f"参考解正常运行结束，但没有得满分。{'和'.join(models)}是模型写的：请对照 solution.md 和 verification.md "
+                         "看是哪一边不对。两边都没错的话，是专家的方法得不出专家给的参考值，再请专家确认。",
+                         bad or [ver.log[-1200:]], ["改正模型写的文件后重跑", "方法和参考值对不上时请专家确认"])
+            return self._add(GateResult(gate="oracle", status="FAIL", mode=self.ex.mode, failure_class="engineering",
+                                        summary=f"参考解 reward = {det['reward']}", evidence=ev, commands=cmds))
         if self._by_script:
             self._ticket("expert", "参考解没有通过验收", "参考解正常运行结束，但没有通过专家自带的评分脚本：两者至少有一个要改。",
                          bad or [ver.log[-1200:]], ["修改评分脚本", "修正参考解"])
@@ -360,9 +373,12 @@ class GateRunner:
             return self._add(GateResult(gate="determinism", status="ERROR", mode=self.ex.mode, failure_class="infra",
                                         summary=agent.infra_error or ver.infra_error, commands=cmds))
         if diffs:
-            self._ticket("expert", "参考解不可复现", "同一参考解两次运行结果不同（随机种子、并行或时间相关的代码？）。", diffs,
+            mine = self._written_by_model("track_a")
+            self._ticket("engineer" if mine else "expert", "参考解不可复现",
+                         "同一参考解两次运行结果不同（随机种子、并行或时间相关的代码？）。", diffs,
                          ["固定随机种子", "去掉对墙钟时间或线程数的依赖"])
-            return self._add(GateResult(gate="determinism", status="FAIL", mode=self.ex.mode, failure_class="science",
+            return self._add(GateResult(gate="determinism", status="FAIL", mode=self.ex.mode,
+                                        failure_class="engineering" if mine else "science",
                                         summary="; ".join(diffs), evidence=ev, commands=cmds))
         return self._add(GateResult(gate="determinism", status="PASS", mode=self.ex.mode, evidence=ev, commands=cmds,
                                     summary="参考解两次运行的交付物与评分结果逐字节一致"))

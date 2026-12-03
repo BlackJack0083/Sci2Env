@@ -341,10 +341,10 @@ def box(tmp_path) -> Path:
     return tmp_path
 
 
-def grade(box: Path, test_code: str | None) -> tuple[int, dict | None]:
+def grade(box: Path, test_code: str | None, *argv: str) -> tuple[int, dict | None]:
     if test_code is not None:
         put(box, "tests/test_a.py", test_code)
-    r = subprocess.run([sys.executable, "-B", str(TEMPLATES / "runtime" / "grade_tests.py")], capture_output=True,
+    r = subprocess.run([sys.executable, "-B", str(TEMPLATES / "runtime" / "grade_tests.py"), *argv], capture_output=True,
                        text=True, env={"TASK_ROOT": str(box), "PATH": "/usr/bin:/bin"})
     f = box / "logs/verifier/reward-details.json"
     return r.returncode, json.loads(f.read_text()) if f.is_file() else None
@@ -377,6 +377,56 @@ def test_grade_tests_missing_deliverable_does_not_run_the_tests(box):
 def test_grade_tests_a_broken_grader_is_not_a_zero(box, code):
     rc, det = grade(box, code)
     assert rc == 2 and det is None
+
+
+# points per test: what a grader a model wrote from the criteria comes with
+@pytest.fixture
+def points_box(box) -> Path:
+    acc = json.loads((box / ACCEPTANCE).read_text())
+    put(box, ACCEPTANCE, json.dumps({**acc, "weights": {"test_a": 0.25, "test_b": 0.6, "test_c": 0.15}}))
+    return box
+
+
+THREE = "def test_a(): pass\ndef test_b(): assert 1 == 2, 'off'\ndef test_c(): pass\n"
+
+
+def test_grade_tests_the_reward_is_the_points_of_the_tests_that_pass(points_box):
+    rc, det = grade(points_box, THREE)
+    assert rc == 0 and det["reward"] == 0.4 and not det["passed"]
+    assert {k: (v["passed"], v["weight"]) for k, v in det["checks"].items() if k != "contract"} == {
+        "test_a": (True, 0.25), "test_b": (False, 0.6), "test_c": (True, 0.15)}
+    assert [d["check_id"] for d in det["diagnostics"]] == ["test_b"]
+    rc, det = grade(points_box, THREE.replace("assert 1 == 2, 'off'", "pass"))
+    assert det["reward"] == 1.0 and det["passed"]
+    rc, det = grade(points_box, THREE.replace("pass", "assert False"))
+    assert det["reward"] == 0.0
+
+
+def test_grade_tests_a_test_that_did_not_run_earned_nothing(points_box):
+    rc, det = grade(points_box, "def test_a(): pass\ndef test_b(): pass\n")  # test_c is gone from the file
+    assert rc == 0 and det["reward"] == 0.85 and not det["passed"] and det["checks"]["test_c"]["message"] == "did not run"
+    rc, det = grade(points_box, "import json\nX = json.loads('not json')\n" + THREE)  # nothing can be imported
+    assert rc == 0 and det["reward"] == 0.0
+
+
+def test_grade_tests_only_a_hand_in_that_passes_everything_gets_one(points_box):
+    acc = json.loads((points_box / ACCEPTANCE).read_text())
+    put(points_box, ACCEPTANCE, json.dumps({**acc, "weights": {"test_a": 0.5, "test_b": 0.0000004, "test_c": 0.4999996}}))
+    rc, det = grade(points_box, THREE)
+    assert det["reward"] == 0.999999 and not det["passed"]  # 0.9999996 is not rounded up to a full score
+
+
+def test_grade_tests_no_hand_in_no_points(points_box):
+    (points_box / "out/a.txt").unlink()
+    rc, det = grade(points_box, THREE)
+    assert rc == 0 and det["reward"] == 0.0 and set(det["checks"]) == {"contract"}
+
+
+def test_grade_tests_a_zero_or_one_reward_gives_nothing_for_a_part(points_box):
+    rc, det = grade(points_box, THREE, "--reward", "binary")
+    assert rc == 0 and det["reward"] == 0.0 and det["reward_mode"] == "binary"
+    rc, det = grade(points_box, THREE.replace("assert 1 == 2, 'off'", "pass"), "--reward", "binary")
+    assert det["reward"] == 1.0
 
 
 def test_grade_tests_one_parametrized_case_failing_fails_the_whole(box):

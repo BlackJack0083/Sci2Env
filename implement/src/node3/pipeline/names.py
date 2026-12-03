@@ -16,6 +16,10 @@ ACCEPTANCE = "tests/node3_acceptance.json"      # what is graded, compiled from 
 GRADE = "tests/node3_grade.py"                  # grades the hand-in, writes reward-details.json
 EMIT_REWARD = "tests/node3_emit_reward.py"      # reward-details.json -> Harbor's reward.json (structured reward)
 TEST_OUTPUTS = "tests/node3_test_outputs.py"    # one named pytest case per check, for the CTRF report
+SOLVER = "solution/node3_solve.py"              # the reference solution, when a model wrote it from solution.md
+CHECKS = "tests/node3_checks.py"                # the grader, when a model wrote it from verification.md
+EXAMPLES = "tests/node3_examples.json"          # hand-ins a model made to test the grader, and what each earns
+EXAMPLES_DIR = "tests/examples"                 # ... their files: tests/examples/node3_<id>/<hand-in file>
 COMPILED_IR = "authoring/provenance/node3_task_spec.yaml"
 MANIFEST = "authoring/provenance/node3_manifest.json"   # which files are node3's, with their hashes
 

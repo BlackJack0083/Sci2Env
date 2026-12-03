@@ -83,8 +83,14 @@ class Meta(StrictModel):
 
     @model_validator(mode="after")
     def _taxonomy(self) -> "Meta":
-        self.domain = taxonomy.resolve_domain(self.domain)
-        self.field = taxonomy.resolve_field(self.domain, self.field)
+        try:
+            self.domain = taxonomy.resolve_domain(self.domain)
+            self.field = taxonomy.resolve_field(self.domain, self.field)
+        except ValueError:
+            # Sci2Env reads the classification from the path and takes any names there. node3's table is
+            # what it knows how to map to TB-Science; a name it does not know passes if it can be a path part.
+            if not (SLUG_RE.match(self.domain) and SLUG_RE.match(self.field)):
+                raise
         if (self.tbsci_domain is None) != (self.tbsci_field is None):
             raise ValueError("tbsci_domain and tbsci_field must be given together")
         if self.tbsci_domain and not taxonomy.is_tbsci_pair(self.tbsci_domain, self.tbsci_field or ""):
@@ -337,13 +343,16 @@ class FixtureSpec(StrictModel):
 
 
 class GraderScript(StrictModel):
-    """The expert's own grading script. node3 runs it as it is and never edits it.
+    """The grading script. The expert's own is run as it is and never edited.
 
     ``pytest``: files pytest runs (all tests pass -> reward 1, otherwise 0).
-    ``test_sh``: the expert's own tests/test.sh, which writes the reward file itself."""
+    ``test_sh``: the expert's own tests/test.sh, which writes the reward file itself.
+    ``generated``: there is no script yet; a model writes one pytest file from verification.md, with the
+    points of each test (then the reward is the sum of the points of the tests that pass)."""
 
     kind: Literal["pytest", "test_sh"]
     files: list[str] = Field(min_length=1)
+    generated: bool = False
 
     @field_validator("files")
     @classmethod
@@ -364,6 +373,7 @@ class Acceptance(StrictModel):
     disclose_thresholds: bool = False
     checks: list[CheckSpec] = Field(default_factory=list)  # table mode only
     fixtures: list[FixtureSpec] = Field(default_factory=list)
+    examples_generated: bool = False  # the expert gave no wrong example: a model writes hand-ins from the criteria
     partial_cap: float = Field(default=0.9, gt=0, lt=1)
     verification_md: str = ""
 
@@ -410,6 +420,7 @@ class ReferenceSolution(StrictModel):
     method_md: str = ""  # solution.md: the method in prose (Track A input)
     files: list[str] = Field(default_factory=list)  # expert reference code, relative to the submission
     entrypoint: str | None = None  # file name inside solution/, e.g. "solve.py"
+    generated: bool = False  # no code yet: a model writes solution/node3_solve.py from method_md
     expected: str | None = None  # data id (authoring) holding the expert's reference outputs
 
     @field_validator("files")

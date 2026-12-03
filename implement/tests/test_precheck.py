@@ -56,8 +56,13 @@ def test_a_wrong_folder_or_name_is_explained_in_chinese(task_copy):
     wrong = bad.parent.parent / "not-a-field" / "good-name"
     wrong.parent.mkdir()
     bad.rename(wrong)
-    result = precheck(wrong, SCI)
-    assert not result.passed and "没有“not-a-field”这个学科" in result.markdown()
+    result = precheck(wrong, SCI)  # Sci2Env takes any name in the path: a hint, not a refusal
+    assert result.passed and "not-a-field 不在 node3 的学科表里" in result.markdown()
+    assert [f.severity for f in result.findings if f.code == "A57"] == ["warning"]
+    odd = wrong.parent.parent / "Not_A_Field" / "good-name"
+    odd.parent.mkdir()
+    wrong.rename(odd)
+    assert "没有“Not_A_Field”这个学科" in precheck(odd, SCI).markdown()
 
 
 def test_symbolic_links_fail_and_are_not_read_through(task_copy, tmp_path):

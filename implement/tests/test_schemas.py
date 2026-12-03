@@ -44,9 +44,14 @@ def test_chinese_taxonomy_names_are_normalised(ir_data):
     assert (ir.meta.domain, ir.meta.field) == ("chemical-sciences", "physical-and-analytical-chemistry")
 
 
-def test_unknown_field_is_rejected(ir_data):
+def test_an_unknown_field_passes_if_it_can_be_a_path_part(ir_data):
+    """Sci2Env reads the classification from the path and takes any names there."""
     ir_data["meta"]["field"] = "alchemy"
-    _invalid(ir_data, "unknown field")
+    assert TaskSpecIR.model_validate(ir_data).meta.field == "alchemy"
+    ir_data["meta"].update(domain="physical-sciences", field="astronomy")
+    assert TaskSpecIR.model_validate(ir_data).meta.domain == "physical-sciences"
+    ir_data["meta"]["field"] = "Alchemy!"
+    _invalid(ir_data, "unknown")
 
 
 def test_authors_and_expert_time_are_optional(ir_data):

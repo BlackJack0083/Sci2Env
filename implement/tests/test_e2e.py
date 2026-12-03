@@ -83,7 +83,8 @@ def test_crashing_reference_solution_routes_to_the_engineer(submission_copy, tmp
     rep = run(submission_copy, RunConfig(sandbox="host", out_root=tmp_path))
     assert rep.verdict == "NEEDS_ENGINEER"
     assert rep.gate("oracle").failure_class == "engineering"
-    assert any(r.gate == "oracle" and r.outcome == "no_fix" for r in rep.repairs)
+    assert rep.repairs == [] and not rep.model  # the expert's own code: nobody is asked to rewrite it
+    assert [t.audience for t in rep.tickets] == ["engineer"] and "boom" in rep.tickets[0].question
 
 
 def test_ambiguous_submission_stops_at_the_compiler(submission_copy, tmp_path):

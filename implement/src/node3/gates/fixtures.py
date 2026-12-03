@@ -11,15 +11,21 @@ Script grading (the expert's script decides; node3 cannot read the deliverable's
 * ``__empty__``        empty files                      -> must not pass, and the script must still give a reward
 * ``__garbage__``      files with meaningless text      -> the same
 * ``__expected__``     the expert's reference output (solution/expected/), if it fits -> passes with reward 1
+Hand-ins a model wrote from the criteria (tests/node3_examples.json), with either kind of grading:
+* ``node3_<id>``       passes if it earns the full score, else fails; if the grader was also written by a
+                       model, the reward must be the one the example's writer worked out
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from node3.pipeline.generate import read_examples
+from node3.pipeline.names import ACCEPTANCE, EXAMPLES, EXAMPLES_DIR
 from node3.schemas import TaskSpecIR
 
 
@@ -34,6 +40,7 @@ class FixtureCase:
     min_reward: float | None = None
     auto: bool = False
     note: str = ""
+    want: float | None = None  # the exact reward expected (examples and grader both written from the criteria)
 
     def place(self, artifacts: list[str]) -> dict[str, Path | None]:
         """deliverable path -> file to put there. In a folder the files are matched by name."""
@@ -73,6 +80,21 @@ def _owning_checks(ir: TaskSpecIR, row: dict[str, str]) -> set[str]:
             and all(row.get(k) == v for k, v in c.select.items())}
 
 
+def _model_cases(ir: TaskSpecIR, pkg: Path) -> list[FixtureCase]:
+    index = pkg / EXAMPLES
+    if not index.is_file():
+        return []
+    exact = ir.acceptance.script is not None and ir.acceptance.script.generated
+    binary = json.loads((pkg / ACCEPTANCE).read_text(encoding="utf-8")).get("reward_mode") == "binary"
+    out = []
+    for e in read_examples(index.read_text(encoding="utf-8")):
+        r = e["reward"] if not binary or e["reward"] == 1.0 else 0.0  # a 0-or-1 reward gives nothing for a part
+        out.append(FixtureCase(f"node3_{e['id']}", "pass" if r == 1.0 else "fail", pkg / EXAMPLES_DIR / f"node3_{e['id']}",
+                               exclusive=False, auto=True, note=e["note"] or "written by the model", want=r if exact else None,
+                               max_reward=r + 1e-6 if exact else None, min_reward=r - 1e-6 if exact else None))
+    return out
+
+
 def _script_cases(ir: TaskSpecIR, pkg: Path, work: Path) -> list[FixtureCase]:
     names = [a.path.rsplit("/", 1)[-1] for a in ir.deliverables.artifacts]
     by_test = ir.acceptance.script.kind == "pytest"  # an expert test.sh only tells the total, not which test failed
@@ -96,7 +118,7 @@ def _script_cases(ir: TaskSpecIR, pkg: Path, work: Path) -> list[FixtureCase]:
     elif len(names) == len(files) == 1:
         cases.append(FixtureCase("__expected__", "pass", files[0], auto=True, min_reward=1.0,
                                  note="the expert's reference output"))
-    return cases
+    return cases + _model_cases(ir, pkg)
 
 
 def build_cases(ir: TaskSpecIR, pkg: Path, work: Path) -> list[FixtureCase]:
@@ -115,6 +137,7 @@ def build_cases(ir: TaskSpecIR, pkg: Path, work: Path) -> list[FixtureCase]:
         cases.append(FixtureCase(f.id, f.expect, src, set(f.caught_by), f.exclusive, f.max_reward,
                                  note=f.note or ("expert positive" if f.expect == "pass" else "expert negative")))
 
+    cases += _model_cases(ir, pkg)
     cases.append(FixtureCase("__nop__", "fail", None, contract, True, max_reward=0.0, auto=True,
                              note="no deliverable"))
     cases.append(FixtureCase("__truth__", "pass", _write(fx / "truth" / "artifact.csv", cols, rows), auto=True,

@@ -269,7 +269,7 @@ class DockerExecutor(Executor):
     def build_commands(self) -> list[list[str]]:
         cmds = []
         for tag, ctx in ((self.env_image, "environment"), (self.ver_image, "tests")):
-            args = ["docker", "build", "-q", "-t", tag]
+            args = ["docker", "build", "-t", tag]
             for k, v in sorted(self.build_args.items()):
                 args += ["--build-arg", f"{k}={v}"]
             args.append(self.runner.remote(self.pkg / ctx))
@@ -285,7 +285,9 @@ class DockerExecutor(Executor):
         logs, t0 = [], time.time()
         for c in cmds:
             for attempt in range(1, 4):
-                r = self.runner.exec_script(shlex.join(c), 1800, "build")
+                # the output of every step, so that a failure says why (what pip said) and a network
+                # error inside a step is seen and tried again
+                r = self.runner.exec_script("BUILDKIT_PROGRESS=plain " + shlex.join(c), 1800, "build")
                 logs.append(f"$ {shlex.join(c)}  (attempt {attempt}, rc={r.rc}, {r.duration_s:.1f}s)\n{r.out[-4000:]}")
                 if r.rc == 0:
                     break

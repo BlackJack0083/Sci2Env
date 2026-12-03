@@ -12,6 +12,10 @@ The staging package goes to ``<out>/tasks/<domain>/<field>/<slug>/``, the report
 is missing. ``implement`` then copies node3's own runtime files (never a .md file) into <task_dir>,
 ready to be committed to the Sci2Env PR, but only if every gate passed in Docker (VERIFIED).
 
+A model writes what an expert left out as code (the grader, the reference solution, wrong examples)
+when SCI2ENV_MODEL and SCI2ENV_MODEL_URL are set (key: SCI2ENV_MODEL_KEY; see agents/chat.py). Without
+them node3 uses no model, and such a task ends as a ticket for the project team.
+
 Docker on another machine: ``--docker-ssh user@host [--remote-dir /abs/path]``.
 Package index for image builds (site config, e.g. an internal mirror): ``--pip-index-url`` /
 ``--pip-trusted-host`` or NODE3_PIP_INDEX_URL / NODE3_PIP_TRUSTED_HOST.
@@ -31,6 +35,7 @@ import sys
 from pathlib import Path
 
 from node3 import __version__
+from node3.agents import ChatBackend, ModelError
 from node3.gates.static_check import run_static_check
 from node3.pipeline.names import MANIFEST
 from node3.pipeline.orchestrator import (EXIT_CODES, IMPLEMENT_EXIT_CODES, RunConfig, compile_package, gate_package,
@@ -56,7 +61,18 @@ def _common(ap: argparse.ArgumentParser, sandbox: bool = True) -> None:
         ap.add_argument("--max-repairs", type=int, default=5)
 
 
-def _config(args, profile: str) -> RunConfig:
+def _backend(args, source: Path) -> ChatBackend | None:
+    """The model the environment names, if any. Its requests are logged next to the reports of the task."""
+    slug = source.resolve().name if source.is_dir() else source.resolve().parent.name
+    if os.environ.get("SCI2ENV_MODEL", "").strip() and not os.environ.get("SCI2ENV_MODEL_URL", "").strip():
+        print("node3: SCI2ENV_MODEL is set but SCI2ENV_MODEL_URL is not: no model is used", file=sys.stderr)
+    try:
+        return ChatBackend.from_env(log=Path(args.out) / "runs" / slug / "model_calls.jsonl")
+    except ModelError as exc:
+        raise SystemExit(f"error: {exc}") from None
+
+
+def _config(args, profile: str, source: Path | None = None) -> RunConfig:
     ssh_opts = None
     if getattr(args, "ssh_opts", None):
         ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "ServerAliveInterval=15",
@@ -64,7 +80,8 @@ def _config(args, profile: str) -> RunConfig:
     pip = {"PIP_INDEX_URL": getattr(args, "pip_index_url", None), "PIP_TRUSTED_HOST": getattr(args, "pip_trusted_host", None)}
     return RunConfig(profile=profile, sandbox=getattr(args, "sandbox", "auto"), out_root=Path(args.out),
                      docker_ssh=getattr(args, "docker_ssh", None), remote_dir=getattr(args, "remote_dir", "/tmp/node3-runs"),
-                     ssh_opts=ssh_opts, build_args=pip, run_env=pip, max_repairs=getattr(args, "max_repairs", 5))
+                     ssh_opts=ssh_opts, build_args=pip, run_env=pip, max_repairs=getattr(args, "max_repairs", 5),
+                     backend=_backend(args, source) if source is not None else None)
 
 
 def _package_profile(pkg: Path) -> str:
@@ -80,6 +97,8 @@ def _summary(rep, out: Path) -> None:
         print(f"  {g.status:<8} {g.gate:<16} {g.mode:<8} {g.summary}")
     for t in rep.tickets:
         print(f"  ticket {t.id} ({t.audience}): {t.title}")
+    if rep.model:
+        print(f"model: {rep.model.get('name')}, {rep.model.get('calls', 0)} request(s); wrote: {', '.join(rep.model.get('wrote', [])) or 'nothing'}")
     print(f"verdict: {rep.verdict}")
     if rep.package_dir:
         print(f"package: {rep.package_dir}")
@@ -145,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CODES[rep.verdict]
 
     profile = args.profile or DEFAULT_PROFILE
-    cfg = _config(args, profile)
+    cfg = _config(args, profile, args.task_dir if args.cmd == "implement" else args.source)
     if args.cmd == "implement":
         if not PROFILES[profile].frozen_markdown:
             print(f"error: implement writes into the task directory, whose Markdown is frozen; "

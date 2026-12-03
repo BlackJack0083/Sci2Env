@@ -21,16 +21,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from node3 import __version__
-from node3.agents import AgentBackend, MockBackend, OutputScopeError
+from node3.agents import AgentBackend, MockBackend, ModelError, OutputScopeError, can
 from node3.gates.repair import RepairBudget, digest
 from node3.gates.runner import GATE_NAMES, GateRunner, load_ir
 from node3.gates.sandbox import DockerExecutor, Executor, HostExecutor, LocalRunner, SSHRunner, docker_available
 from node3.pipeline.env_builder import build_environment
+from node3.pipeline.generate import GenerationError, feedback, generated
 from node3.pipeline.names import FIXED, MANIFEST, is_archive
 from node3.pipeline.render import package_hash
 from node3.pipeline.report import redact, write_reports
 from node3.pipeline.spec_compiler import CompiledSpec, SpecError, compile_spec, load_owned, sha256_file
-from node3.pipeline.synthesizer import read_manifest, synthesize, write_manifest
+from node3.pipeline.synthesizer import read_manifest, regenerate, synthesize, write_manifest
 from node3.pipeline.writeback import WriteBackRefused, write_back
 from node3.profiles import DEFAULT_PROFILE, Profile, get_profile
 from node3.schemas import AuditFinding, GateReport, GateResult, HumanTicket, StageRecord, ask
@@ -48,6 +49,7 @@ class RunConfig:
     run_env: dict[str, str] = field(default_factory=dict)
     backend: AgentBackend | None = None
     max_repairs: int = 5
+    max_regenerations: int = 2  # how often a model is asked again for a file the gates found fault with
 
 
 class SandboxUnavailable(RuntimeError):
@@ -140,14 +142,33 @@ def _blocked(findings: list[AuditFinding], profile: Profile, slug: str, cfg: Run
                       audit=findings, tickets=tickets, created_at=_now(), node3_version=__version__)
 
 
-def _engineer(cs: CompiledSpec, profile: Profile, cfg: RunConfig, stages: list[StageRecord], title: str,
+def _engineer(cs: CompiledSpec | None, profile: Profile, cfg: RunConfig, stages: list[StageRecord], title: str,
               question: str, evidence: list[str] | None = None, options: list[str] | None = None,
-              pkg: Path | None = None) -> GateReport:
-    return GateReport(task=cs.ir.meta.slug, profile=profile.name, sandbox=cfg.sandbox, verdict="NEEDS_ENGINEER",
-                      stages=stages, audit=cs.audit, ir_hash=cs.ir_hash, package_dir=str(pkg or ""),
-                      created_at=_now(), node3_version=__version__,
+              pkg: Path | None = None, slug: str = "") -> GateReport:
+    return GateReport(task=cs.ir.meta.slug if cs else slug, profile=profile.name, sandbox=cfg.sandbox,
+                      verdict="NEEDS_ENGINEER", stages=stages, audit=cs.audit if cs else [],
+                      ir_hash=cs.ir_hash if cs else "", package_dir=str(pkg or ""),
+                      created_at=_now(), node3_version=__version__, model=_model(cfg.backend, cs),
                       tickets=[HumanTicket(id="T01", audience="engineer", title=title, question=ask(question, evidence or []),
                                            evidence=evidence or [], options=options or [])])
+
+
+def _model(backend: AgentBackend | None, cs: CompiledSpec | None = None) -> dict:
+    """What the report says about the model: which one, and what it wrote for this task."""
+    describe = getattr(backend, "describe", None)
+    if describe is None:
+        return {}
+    wrote = [role for role, yes in generated(cs.ir).items() if yes] if cs else []
+    return {**describe(), "wrote": wrote + (["environment"] if cs and any(a["role"] == "environment" for a in cs.answers.values()) else [])}
+
+
+def _model_failed(exc: Exception) -> tuple[str, str, list[str]]:
+    """Title, question and reasons of the ticket for a model that could not be used or wrote nothing usable."""
+    if isinstance(exc, GenerationError):
+        return ("模型写的内容不能用", f"让模型写 {exc.role} 的内容，两次回答都没通过 node3 的检查。可以重跑一次，"
+                "或者由项目组照专家的材料手写这个文件：", exc.problems)
+    return ("模型服务调用失败", "调用模型失败，任务包没有生成。请检查 SCI2ENV_MODEL、SCI2ENV_MODEL_URL、SCI2ENV_MODEL_KEY 和网络后重跑：",
+            [str(exc)])
 
 
 def edited_outputs(src: Path) -> list[str]:
@@ -167,6 +188,9 @@ def compile_package(source: Path, cfg: RunConfig) -> tuple[CompiledSpec | None, 
     except SpecError as exc:
         stages.append(StageRecord(stage="SpecCompiler", status="failed", detail=str(exc)[:300], duration_s=time.time() - t0))
         return None, None, stages, _blocked(exc.findings, profile, slug, cfg, stages)
+    except (ModelError, GenerationError) as exc:
+        stages.append(StageRecord(stage="SpecCompiler", status="failed", detail=str(exc)[:300], duration_s=time.time() - t0))
+        return None, None, stages, _engineer(None, profile, cfg, stages, *_model_failed(exc), slug=slug)
     stages.append(StageRecord(stage="SpecCompiler", status="ok" if not cs.blockers else "failed",
                               detail=f"{len(cs.audit)} audit finding(s), {len(cs.blockers)} blocker(s)",
                               duration_s=time.time() - t0))
@@ -192,8 +216,13 @@ def compile_package(source: Path, cfg: RunConfig) -> tuple[CompiledSpec | None, 
     except OutputScopeError as exc:
         stages.append(StageRecord(stage="DualTrackSynthesizer", status="failed", detail=str(exc), duration_s=time.time() - t0))
         return cs, pkg, stages, _engineer(cs, profile, cfg, stages, "后端越权写入", str(exc), pkg=pkg)
-    stages.append(StageRecord(stage="DualTrackSynthesizer", status="ok", detail="track A ∥ track B (isolated contexts)",
-                              duration_s=time.time() - t0))
+    except (ModelError, GenerationError) as exc:
+        stages.append(StageRecord(stage="DualTrackSynthesizer", status="failed", detail=str(exc)[:300], duration_s=time.time() - t0))
+        return cs, pkg, stages, _engineer(cs, profile, cfg, stages, *_model_failed(exc), pkg=pkg)
+    wrote = [role for role, yes in generated(cs.ir).items() if yes]
+    stages.append(StageRecord(stage="DualTrackSynthesizer", status="ok", duration_s=time.time() - t0,
+                              detail=f"written by the model ({getattr(backend, 'name', '?')}): {', '.join(wrote)}" if wrote
+                              else "expert material as it is; nothing for a model to write"))
     if gen.conflicts:
         return cs, pkg, stages, _engineer(
             cs, profile, cfg, stages, "任务文件夹里已有同名但内容不同的文件",
@@ -249,7 +278,7 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
                      kept=[rel for rel in FIXED if owned and rel not in owned and (pkg / rel).is_file()],
                      packed=sorted(filter(is_archive, owned)),
                      stages=stages, audit=cs.audit if cs else [], gates=out.gates, repairs=out.repairs,
-                     tickets=out.tickets, created_at=_now(), node3_version=__version__)
+                     tickets=out.tickets, created_at=_now(), node3_version=__version__, model=_model(cfg.backend, cs))
     rep.verdict = decide(rep)
     # repairs may have edited generated files (or added some): the ownership list follows them
     man = read_manifest(pkg)
@@ -262,12 +291,40 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
 
 
 def run(source: Path, cfg: RunConfig, report: bool = True) -> GateReport:
+    """Compile, gate, and, as long as the gates find fault with a file a model wrote, ask the model again
+    (with what went wrong, and nothing of the other track) and gate again."""
+    profile = get_profile(cfg.profile)
     cs, pkg, stages, early = compile_package(source, cfg)
     if early is not None:
         if report:
-            emit(early, None, get_profile(cfg.profile), cfg)
+            emit(early, None, profile, cfg)
         return early
-    return gate_package(pkg, cfg, stages, cs, report=report)
+    rep = gate_package(pkg, cfg, stages, cs, report=False)
+    for attempt in range(1, cfg.max_regenerations + 1):
+        notes = {role: lines for role, lines in feedback(rep, cs.ir).items() if can(cfg.backend, role)}
+        if not notes or rep.sandbox == "dry-run":
+            break
+        t0 = time.time()
+        try:
+            changed = regenerate(cs, profile, pkg, cfg.backend, notes)
+        except (ModelError, GenerationError, OutputScopeError) as exc:
+            title, question, reasons = _model_failed(exc)
+            rep.stages.append(StageRecord(stage="Regenerate", status="failed", detail=str(exc)[:300], duration_s=time.time() - t0))
+            rep.tickets.append(HumanTicket(id=f"T{len(rep.tickets) + 1:02d}", audience="engineer", title=title,
+                                           question=ask(question, reasons), evidence=reasons))
+            rep.verdict, rep.model = decide(rep), _model(cfg.backend, cs)
+            break
+        stages = stages + [StageRecord(stage="Regenerate", status="ok", duration_s=time.time() - t0,
+                                       detail=f"round {attempt}: {', '.join(sorted(notes))} asked again; "
+                                              f"changed: {', '.join(changed) or 'nothing'}")]
+        if not changed:
+            rep.stages.append(stages[-1])
+            break
+        rep = gate_package(pkg, cfg, stages, cs, report=False)
+    if report:
+        rep.stages.append(StageRecord(stage="ReportGenerator", status="ok", detail=rep.verdict))
+        emit(rep, cs.ir, profile, cfg)
+    return rep
 
 
 def implement(task_dir: Path, cfg: RunConfig) -> GateReport:

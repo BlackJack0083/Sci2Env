@@ -43,6 +43,11 @@ def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> s
     fails = [g for g in rep.gates if g.status in ("FAIL", "ERROR")]
     if fails:
         L += ["未通过的门禁：" + "；".join(f"{GATE_TEXT.get(g.gate, g.gate)}（{g.summary}）" for g in fails), ""]
+    if rep.model:
+        roles = {"track_a": "参考解", "track_b": "评分脚本", "examples": "核对评分用的样例", "environment": "软件版本"}
+        wrote = "、".join(roles[r] for r in rep.model.get("wrote", []) if r in roles)
+        L += [f"用到的模型：`{rep.model.get('name')}`" + (f"（版本 {rep.model['revision']}）" if rep.model.get("revision") else "")
+              + f"，请求 {rep.model.get('calls', 0)} 次。" + (f"模型写的内容：{wrote}。" if wrote else "这道题没有需要模型写的内容。"), ""]
     soft = [g for g in rep.gates if g.mode in ("host", "dry-run") and g.status != "SKIPPED"]
     if soft and rep.verdict != "VERIFIED":
         L += ["以下门禁不是在 docker 隔离环境中运行的，结果只说明逻辑正确，不能证明隔离有效：" +
@@ -63,7 +68,11 @@ def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> s
         # 3. how it is graded
         L += ["## 3. 怎么判分", "", "评分在一个**全新的、断网的**容器里进行，只能看到交付物本身。", ""]
         script = ir.acceptance.script
-        if script is not None and script.kind == "pytest":
+        if script is not None and script.generated:
+            L += [f"由模型按 `tests/verification.md` 写的评分脚本判分：{'、'.join(f'`{f}`' for f in script.files)}。"
+                  "每个测试对应验收标准里的一个得分项，分值照验收标准；交付文件齐全、所有测试都通过得 1 分，"
+                  "否则得通过的那些测试的分值之和。它和模型另外写的样例互相核对过（见第 4 节）。", ""]
+        elif script is not None and script.kind == "pytest":
             L += [f"由任务自带的评分脚本判分：{'、'.join(f'`{f}`' for f in script.files)}（node3 原样运行，不改动）。"
                   "交付文件齐全、所有测试都通过得 1 分，否则 0 分。", ""]
         elif script is not None:
@@ -97,7 +106,9 @@ def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> s
         L += ["**正反例**（" + ("做错的样例必须判不通过" if by_script else "做错的样例必须恰好被指定的检查拦下") + "）：", "",
               "| 样例 | 来源 | 预期 | 应由谁拦下 | 实际没通过的检查 | reward | 结果 |", "|---|---|---|---|---|---|---|"]
         for r in g2.evidence["matrix"]:
-            L.append(f"| `{r['id']}` | {'自动' if r['auto'] else '专家'} | {r['expect']} | "
+            source = "模型" if str(r["id"]).startswith("node3_") else "自动" if r["auto"] else "专家"
+            expect = f"reward = {r['want']:g}" if r.get("want") is not None else r["expect"]
+            L.append(f"| `{r['id']}` | {source} | {expect} | "
                      f"{', '.join(r.get('caught_by') or []) or '-'} | {', '.join(r.get('failed') or []) or '-'} | "
                      f"{r.get('reward')} | {'✅' if r['ok'] else '❌ ' + _esc(r['note'])} |")
         L.append("")

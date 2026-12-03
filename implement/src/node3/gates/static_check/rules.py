@@ -121,8 +121,8 @@ def task_path(p: TaskPackage) -> list[Finding]:
     if p.profile.taxonomy == "tbsci":
         if not taxonomy.is_tbsci_pair(domain, field):
             out.append(p.fail("task-path", "", f"{domain}/{field} is not a TB-Science domain/field"))
-    elif not taxonomy.is_pair(domain, field):
-        out.append(p.fail("task-path", "", f"{domain}/{field} is not a Sci2Env domain/field (.github/reviewer-pool.yml)"))
+    elif not taxonomy.is_pair(domain, field):  # Sci2Env itself takes any names in the path
+        out.append(p.warn("task-path", "", f"{domain}/{field} is not in node3's table of Sci2Env domains and fields"))
     return out
 
 

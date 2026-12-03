@@ -1,9 +1,9 @@
 """Tiered repair (ARCHITECTURE §3.3).
 
 1. A deterministic fixer registered for the failing ``rule_id``; otherwise
-2. the ``repair`` role of the AgentBackend, with the context of the track that owns the file
-   (solution/ -> Track A context, tests/ -> Track B context). The Mock backend never answers,
-   so in the MVP this tier always ends in a NEEDS_ENGINEER ticket.
+2. for a file a model wrote, the model is asked again with what went wrong (pipeline/synthesizer.py,
+   ``regenerate``; the orchestrator then runs every gate again); otherwise
+3. a ticket for a person.
 
 Every attempt is wrapped in the protected-set guard: digests of the compiled criteria, everything the
 expert put into tests/ and the instruction body (and of every .md file when the profile freezes
@@ -27,7 +27,6 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     import tomli as tomllib
 
-from node3.agents import AgentBackend, AgentRequest, OutputScopeError, enforce_scope
 from node3.pipeline.render import SUFFIX_PARAGRAPH, sha256_bytes, with_canary
 from node3.pipeline.synthesizer import protected_hashes
 from node3.profiles import CTRF_PIN, PYTEST_PIN, Profile, instruction_suffix
@@ -222,22 +221,3 @@ def guarded(pkg: Path, attempt: int, gate: str, sig: str, name: str, apply: Call
                              note="fixer made no change")
     return RepairAttempt(attempt=attempt, gate=gate, signature=sig, fixer=name, files_changed=changed,
                          digests={rel: digest(pkg / rel) for rel in changed}, outcome="applied")
-
-
-def backend_repair(pkg: Path, backend: AgentBackend, attempt: int, gate: str, sig: str, owner: str,
-                   context: dict, problem: str) -> RepairAttempt:
-    """Tier 2: ask the backend for a patch of files owned by one track only."""
-    allowed = ["solution/*"] if owner == "solution" else ["tests/*"]
-
-    def apply() -> list[str]:
-        req = AgentRequest(role="repair", task=problem, context=context, allowed_outputs=allowed)
-        resp = backend.run(req)
-        enforce_scope(req, resp)
-        for rel, content in resp.files.items():
-            if rel == "tests/Dockerfile":
-                raise OutputScopeError("tests/Dockerfile is owned by EnvBuilder")
-            (pkg / rel).parent.mkdir(parents=True, exist_ok=True)
-            (pkg / rel).write_text(content)
-        return sorted(resp.files)
-
-    return guarded(pkg, attempt, gate, sig, f"backend:{backend.name}", apply)

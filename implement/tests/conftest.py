@@ -33,6 +33,13 @@ class SimulatedDocker(HostExecutor):
 
 
 @pytest.fixture(autouse=True)
+def no_model_settings(monkeypatch):
+    """No test reaches a model service: the settings of whoever runs the tests stay out of them."""
+    for name in ("SCI2ENV_MODEL", "SCI2ENV_MODEL_URL", "SCI2ENV_MODEL_KEY", "SCI2ENV_MODEL_REVISION", "NODE3_MODEL_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def simulated_docker(monkeypatch):
     """No test reaches a real Docker: ``sandbox="docker"`` is simulated on the host, and "auto" means host.
     Returns the real make_executor, for the tests about a machine without Docker."""

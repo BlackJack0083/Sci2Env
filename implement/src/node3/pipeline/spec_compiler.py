@@ -30,8 +30,9 @@ import yaml
 from pydantic import ValidationError
 
 from node3 import taxonomy
-from node3.agents import AgentBackend, AgentRequest, MockBackend
-from node3.pipeline.names import MANIFEST
+from node3.agents import AgentBackend, AgentRequest, MockBackend, can
+from node3.pipeline.generate import ask, check_environment, environment_request
+from node3.pipeline.names import CHECKS, MANIFEST, SOLVER
 from node3.profiles import Profile, has_cjk
 from node3.schemas import AuditFinding, TaskSpecIR
 
@@ -42,6 +43,10 @@ ABS_PATH_RE = re.compile(r"(?<![\w.~}])(/(?:[\w.<>\-]+/)*[\w.<>\-]+/?)", re.ASCI
 URL_RE = re.compile(r"\bhttps?://[^\s)>\"'`，。；）]+")
 SYSTEM_PATHS = ("/usr/", "/bin/", "/sbin/", "/etc/", "/dev/", "/proc/", "/sys/", "/lib/", "/lib64/", "/opt/",
                 "/var/", "/tests/", "/solution/", "/logs/")
+# a file name on its own (no folder in front), of a kind a solver hands in
+FILE_NAME = re.compile(r"(?<![\w/.\-])([A-Za-z0-9][\w\-]*\.(?:json|csv|tsv|txt|npy|npz|ya?ml|h5|hdf5|parquet|dat|fits|xml|nc))(?![\w/])",
+                       re.ASCII)
+HAND_IN = re.compile(r"交付|提交|输出|写入|写到|保存|生成|产出|deliver|submit|hand in|output|write|save|produce", re.I)
 CODE_SUFFIXES = (".py", ".sh", ".r", ".jl")
 MATERIAL_DIRS = ("reference", "examples", "expected", "data")  # folders of tests/ that hold material, not graders
 DELIVERABLE_CODE = (".py", ".sh", ".r", ".jl", ".ipynb", ".c", ".cpp", ".f90", ".m", ".so")
@@ -61,6 +66,7 @@ class CompiledSpec:
     source_dir: Path
     audit: list[AuditFinding] = field(default_factory=list)
     ir_hash: str = ""
+    answers: dict = field(default_factory=dict)  # what a model was asked for this task (pipeline/generate.py)
 
     @property
     def blockers(self) -> list[AuditFinding]:
@@ -178,6 +184,10 @@ def parse_env_requirements(text: str) -> tuple[dict[str, str], list[str], str | 
             unpinned.append(m.group(1))
         elif re.match(r"^\s*([-*+]|\d+[.)])\s+\S", line) and BARE_PACKAGE.match(re.sub(r"^\d+[.)]\s+", "", s)):
             unread.append(re.sub(r"^\d+[.)]\s+", "", s))
+    if base is None:  # "Python 3.12" somewhere in a sentence, and only one version in the whole text
+        versions = set(re.findall(r"(?i)\bpython\s*[:：=]?\s*v?(3\.\d{1,2})(?![\d])", text))
+        if len(versions) == 1:
+            base = f"python:{versions.pop()}-slim"
     return pins, apt, base, unpinned, unread
 
 
@@ -228,6 +238,18 @@ def infer_deliverables(instruction: str, inputs: list[str]) -> list[str]:
         if not p.startswith(SYSTEM_PATHS) and not any(p.startswith(t) for t in inputs):
             out.append(p)
     return out
+
+
+def named_deliverables(instruction: str, input_names: set[str]) -> list[str]:
+    """File names the instruction asks for without saying where (``交付 result.json``): first in the lines
+    about handing in, else anywhere. Names of input files are not hand-ins."""
+    lines = URL_RE.sub(" ", instruction).splitlines()
+    for scope in ([ln for ln in lines if HAND_IN.search(ln)], lines):
+        names = [m.group(1) for ln in scope for m in FILE_NAME.finditer(ln)]
+        names = [n for n in dict.fromkeys(names) if n not in input_names]
+        if names:
+            return names
+    return []
 
 
 def find_grader(root: Path) -> tuple[str | None, list[str], list[str]]:
@@ -415,13 +437,18 @@ def first_paragraph(text: str, limit: int = 300) -> str:
     return ""
 
 
-def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[AuditFinding]]:
+def intake_submission(root: Path, backend: AgentBackend, answers: dict | None = None) -> tuple[dict, list[AuditFinding]]:
     """Expert task directory (Sci2Env / data-collection layout) -> IR dict (+ findings).
 
     Metadata comes from the path (tasks/<domain>/<field>/<task>), instruction.md and the
     ``## Author Information`` section of the proposal Markdown; an optional proposal.yaml
-    (not Markdown, so it can be added after approval) overrides or completes it."""
+    (not Markdown, so it can be added after approval) overrides or completes it.
+
+    Where the expert said what is wanted and only code is missing (a grader for the criteria in
+    verification.md, a program for the method in solution.md, wrong examples), a backend that can write
+    it is noted in the IR and the task goes on; without one, that is a job for the project team."""
     f: list[AuditFinding] = []
+    answers = {} if answers is None else answers
 
     def blocker(code: str, msg: str, fld: str = "", owner: str = "expert") -> None:
         f.append(AuditFinding(code=code, severity="blocker", message=msg, field=fld, owner=owner))
@@ -472,10 +499,13 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
     for pkg in unpinned:
         blocker("A32", f"env_requirements.md 里 {pkg} 没写准确版本，请写成 {pkg}==版本号", "environment")
     if env_text.strip() and not pins and not apt:
-        answer = backend.run(AgentRequest(role="spec_extract", task="extract pinned pip/apt dependencies",
-                                          context={"env_requirements_md": env_text})).data
-        pins = answer.get("pip", {})
-        apt = answer.get("apt", [])
+        if can(backend, "environment"):
+            answer = ask(backend, environment_request(env_text), check_environment(env_text), answers, root).data
+            pins, apt = dict(answer.get("pip", {})), list(answer.get("apt", []))
+            if pins or apt:
+                chosen = "、".join([f"{k}=={v}" for k, v in sorted(pins.items())] + [f"apt: {a}" for a in apt])
+                warning("A33", f"env_requirements.md 没有写准确版本：按模型从文字里读出的装（{chosen}）。"
+                               "版本不合适的话，请写成 包名==版本号", "environment", owner="engineer")
         if not pins and not apt:
             warning("A33", "env_requirements.md 里没认出任何要装的软件（Python 包请写成 包名==版本号，系统软件请写成 apt: 名字）",
                     "environment")
@@ -504,6 +534,7 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
             and "expected" not in p.relative_to(sol_dir).parts]
     top = {p.relative_to(sol_dir).as_posix() for p in code}
     entry = "solve.sh" if "solve.sh" in top else ("solve.py" if "solve.py" in top else None)
+    write_solver = entry is None and bool(method_md.strip()) and can(backend, "track_a")
     expected_name = None
     if (sol_dir / "expected").is_dir() and iter_files(sol_dir / "expected"):
         data.append({"id": "expected", "source": "solution/expected", "visibility": "authoring",
@@ -523,18 +554,24 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
     prose = re.split(r"\n#{1,6}\s+(?:验收指标|正反例)", ver_text)[0]
     acceptance: dict = {"fixtures": [], "verification_md": re.sub(r"^#\s+.*\n", "", prose.strip()).strip()}
 
-    if not kind and metric_rows is None and ver_text.strip():
+    if not kind and metric_rows is None and ver_text.strip() and can(backend, "spec_extract"):
         answer = backend.run(AgentRequest(role="spec_extract", task="extract quantity checks from verification.md",
                                           context={"verification_md": ver_text, "instruction_md": instruction})).data
         metric_rows = answer.get("metrics") or None
+    write_grader = False
     if kind or metric_rows is None:
-        if not kind:  # a blocker; the rest is still compiled, so that every other problem is reported with it
+        if not kind and ver_text.strip() and not loose and can(backend, "track_b"):
+            kind, grader_files, write_grader = "pytest", [CHECKS], True
+            warning("A39", f"没有评分脚本：由模型按 verification.md 的文字写一个（{CHECKS}），再用样例核对它",
+                    "tests/verification.md", owner="engineer")
+        elif not kind:  # a blocker; the rest is still compiled, so that every other problem is reported with it
             _no_grader(blocker, ver_text, loose)
             kind, grader_files = "pytest", ["tests/test_outputs.py"]
         elif metric_rows is not None:
             warning("A48", f"tests/ 里有评分脚本（{', '.join(grader_files)}），verification.md 里也有“验收指标”表："
                            "以脚本为准，表不参与判分", "tests")
-        artifacts, af = _script_artifacts(proposal, instruction, inputs)
+        input_names = {p.name for folder in ("data", "tools") for p in iter_files(root / folder)}
+        artifacts, af = _script_artifacts(proposal, instruction, inputs, workdir, input_names)
         f.extend(af)
         verifier, vf = _script_environment(read("tests/requirements.txt"), pins, apt)
         f.extend(vf)
@@ -542,7 +579,7 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
             data.append({"id": "reference", "source": "tests/reference", "visibility": "verifier",
                          "target": "/tests/reference/", "description": "reference answers (tests/reference/)",
                          "provenance": detect_provenance(ver_text, root, proposal.get("truth_provenance"))})
-        acceptance.update({"mode": "script", "script": {"kind": kind, "files": grader_files}})
+        acceptance.update({"mode": "script", "script": {"kind": kind, "files": grader_files, "generated": write_grader}})
         rows = [r for r in map(_example_row, example_rows) if r["path"] != "tests/"]
         acceptance["fixtures"] = [{**r, "exclusive": False} for r in rows or example_dirs(root)]
     else:
@@ -555,6 +592,10 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
         artifacts = [artifact] if artifact else []
         acceptance.update({"mode": "table", "truth": "truth", "checks": checks,
                            "fixtures": [_example_row(r) for r in example_rows]})
+    # hand-ins to try the grader on: a model writes them when the expert gave no wrong one, and always for a
+    # grader a model wrote (two independent readings of the same criteria have to agree)
+    no_wrong_one = not any(fx.get("expect") == "fail" for fx in acceptance["fixtures"])
+    acceptance["examples_generated"] = bool(ver_text.strip()) and (no_wrong_one or write_grader) and can(backend, "examples")
 
     ir = {
         "ir_version": "0.1",
@@ -581,7 +622,8 @@ def intake_submission(root: Path, backend: AgentBackend) -> tuple[dict, list[Aud
         "deliverables": {"instruction_md": instruction.strip(), "artifacts": artifacts},
         "acceptance": acceptance,
         "reference_solution": {"summary_md": summary_md.strip(), "method_md": method_md,
-                               "files": [p.relative_to(root).as_posix() for p in code], "entrypoint": entry,
+                               "files": [p.relative_to(root).as_posix() for p in code],
+                               "entrypoint": SOLVER.rsplit("/", 1)[-1] if write_solver else entry, "generated": write_solver,
                                "expected": "expected" if expected_name else None},
     }
     return ir, f
@@ -602,19 +644,29 @@ def _no_grader(blocker, ver_text: str, loose: list[str]) -> None:
         blocker("A39", f"tests/ 里的 {', '.join(loose)} 不叫 test.sh 或 test_*.py，不知道怎么运行，也没有“验收指标”表："
                        "由项目组写一个 tests/test_outputs.py 来调用它", "tests", owner="engineer")
     elif ver_text.strip():
-        blocker("A39", "没有评分脚本，也没有“验收指标”表：由项目组按 verification.md 的文字写评分脚本"
-                       "（tests/test_outputs.py，不是 Markdown，不影响批准）", "tests/verification.md", owner="engineer")
+        blocker("A39", "没有评分脚本，也没有“验收指标”表：配置模型后 node3 会按 verification.md 的文字生成；"
+                       "没有模型时由项目组写（tests/test_outputs.py，不是 Markdown，不影响批准）",
+                "tests/verification.md", owner="engineer")
     else:
         blocker("A36", "没说怎么判对错：请写 tests/verification.md（比什么、允许多大误差、怎样算通过），"
                        "或附评分脚本（tests/test.sh 或 tests/test_*.py）", "tests")
 
 
-def _script_artifacts(proposal: dict, instruction: str, inputs: list[str]) -> tuple[list[dict], list[AuditFinding]]:
-    """Script grading: what to collect from the solver (proposal.yaml may say so; else the instruction does)."""
+def _script_artifacts(proposal: dict, instruction: str, inputs: list[str], workdir: str,
+                      input_names: set[str]) -> tuple[list[dict], list[AuditFinding]]:
+    """Script grading: what to collect from the solver (proposal.yaml may say so; else the instruction does).
+    A file the instruction names without a folder is collected from the directory the solver works in."""
     declared = proposal.get("artifacts") or []
     paths = [str(p) for p in ([declared] if isinstance(declared, str) else declared)]
     paths = paths or infer_deliverables(instruction, inputs)
-    return [{"path": p, "format": "file"} for p in paths], [] if paths else [no_deliverable([])]
+    found = []
+    if not paths:
+        names = named_deliverables(instruction, input_names)
+        paths = [f"{workdir}/{name}" for name in names]
+        found = [AuditFinding(code="A56", severity="warning", field="instruction.md",
+                              message=f"题面只写了交付文件的名字（{'、'.join(names)}），没写放在哪：按做题目录收取，"
+                                      f"也就是 {'、'.join(paths)}。想换地方，请在题面里写完整路径")] if paths else []
+    return [{"path": p, "format": "file"} for p in paths], found if paths else [no_deliverable([])]
 
 
 def _script_environment(requirements: str, pins: dict[str, str], apt: list[str]) -> tuple[dict, list[AuditFinding]]:
@@ -704,6 +756,12 @@ def audit_ir(ir: TaskSpecIR, src: Path, profile: Profile) -> list[AuditFinding]:
             "没有作者信息（写在 proposal.yaml 的 authors，或任一 .md 文件的 ## Author Information 一节）", "meta.authors")
     if profile.hub_metadata and ir.meta.expert_time_estimate_hours is None:
         add("A43", "blocker", "tbsci 档需要 expert_time_estimate_hours（在 proposal.yaml 里写）", "meta")
+    if not taxonomy.is_pair(ir.meta.domain, ir.meta.field):
+        if profile.taxonomy != "tbsci":
+            add("A57", "warning", f"学科 {ir.meta.domain}/{ir.meta.field} 不在 node3 的学科表里：按任务路径照用", "meta", owner="engineer")
+        elif not ir.meta.tbsci_domain:
+            add("A57", "blocker", f"学科 {ir.meta.domain}/{ir.meta.field} 不在 node3 的学科表里，不知道对应 TB-Science 的哪个学科："
+                                  "请在 proposal.yaml 里写 tbsci_domain 和 tbsci_field", "meta")
     # ---- data
     for d in ir.environment.data:
         listing = src / d.source / "download.md"
@@ -731,7 +789,8 @@ def audit_ir(ir: TaskSpecIR, src: Path, profile: Profile) -> list[AuditFinding]:
         add("A13", "warning", "没有 data/：做题环境里没有任何输入数据", "environment.data")
     # ---- the instruction names what is handed in and graded
     for art in arts:
-        if art.path not in instr:
+        folder, _, name = art.path.rpartition("/")
+        if art.path not in instr and not (folder == ir.environment.workdir and FILE_NAME.search(instr) and name in instr):
             add("A04", "blocker", f"题面没有写出交付文件的完整路径 {art.path}", "deliverables")
         for col in art.columns:
             if col.name.lower() not in instr.lower():
@@ -769,8 +828,12 @@ def audit_ir(ir: TaskSpecIR, src: Path, profile: Profile) -> list[AuditFinding]:
     # ---- examples
     negatives = [fx for fx in acc.fixtures if fx.expect == "fail"]
     positives = [fx for fx in acc.fixtures if fx.expect == "pass"]
-    if not negatives:
-        add("A09", "blocker", "没有做错的样例：至少给一份用错误或粗心的方法得到、必须判不通过的答案", "acceptance.fixtures")
+    if not negatives and acc.examples_generated:
+        add("A09", "warning", "没有做错的样例：由模型按验收标准造几份交付物（tests/examples/node3_*），用来核对评分",
+            "acceptance.fixtures", owner="engineer")
+    elif not negatives:
+        add("A09", "blocker", "没有做错的样例（用错误或粗心的方法得到、必须判不通过的答案）：配置模型后 node3 会按验收标准生成；"
+                              "没有模型时由项目组补一份", "acceptance.fixtures", owner="engineer")
     covered = {cid for fx in negatives for cid in fx.caught_by}
     for c in acc.checks:
         if c.kind == "quantity" and c.id not in covered:
@@ -784,10 +847,14 @@ def audit_ir(ir: TaskSpecIR, src: Path, profile: Profile) -> list[AuditFinding]:
             add("A16", "blocker", f"样例应是一个文件：{fx.path}", "acceptance.fixtures")
     # ---- reference solution
     rs = ir.reference_solution
-    if not rs.files or not rs.entrypoint:
+    if rs.generated:
+        add("A12", "warning", f"参考解只有文字步骤（solution.md）：由模型按步骤写成 {SOLVER}，再用验收标准核对它",
+            "reference_solution", owner="engineer")
+    elif not rs.files or not rs.entrypoint:
         if rs.method_md.strip():
-            add("A12", "blocker", "参考解只有文字步骤（solution.md），没有代码：由项目组按步骤写成 solution/solve.py 或 solve.sh"
-                                  "（不是 Markdown，不影响批准）", "reference_solution", owner="engineer")
+            add("A12", "blocker", "参考解只有文字步骤（solution.md），没有代码：配置模型后 node3 会按步骤生成；"
+                                  "没有模型时由项目组写成 solution/solve.py 或 solve.sh（不是 Markdown，不影响批准）",
+                "reference_solution", owner="engineer")
         else:
             add("A12", "blocker", "没有参考解：请给 solution/solve.py 或 solve.sh，实在没有代码就在 solution/solution.md 里写清步骤",
                 "reference_solution")
@@ -859,13 +926,14 @@ def compile_spec(source: Path, profile: Profile, backend: AgentBackend | None = 
     backend = backend or MockBackend()
     source = Path(source).resolve()
     findings: list[AuditFinding] = []
+    answers: dict = {}
     if source.is_file():
         src_dir, raw = source.parent, yaml.safe_load(source.read_text(encoding="utf-8"))
     elif (source / "task_spec.yaml").is_file():
         src_dir, raw = source, yaml.safe_load((source / "task_spec.yaml").read_text(encoding="utf-8"))
     else:
         src_dir = source
-        raw, findings = intake_submission(source, backend)
+        raw, findings = intake_submission(source, backend, answers)
     blocked = any(f.severity == "blocker" for f in findings)
     try:
         ir = TaskSpecIR.model_validate(raw)
@@ -878,4 +946,4 @@ def compile_spec(source: Path, profile: Profile, backend: AgentBackend | None = 
     findings += audit_ir(ir, src_dir, profile)
     if blocked:
         raise SpecError(findings)
-    return CompiledSpec(ir=ir, source_dir=src_dir, audit=findings, ir_hash=ir_hash(ir))
+    return CompiledSpec(ir=ir, source_dir=src_dir, audit=findings, ir_hash=ir_hash(ir), answers=answers)

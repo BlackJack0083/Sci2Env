@@ -1,8 +1,8 @@
 """MockBackend: deterministic stand-in for an LLM backend.
 
-It returns pre-registered responses per role (default: an empty response, which makes the
-pipeline fall back to its deterministic path or raise a human ticket) and records every
-request, so tests can assert what each track was - and was not - shown.
+It answers the roles it was given responses for (``roles``; none by default, so the pipeline takes its
+deterministic path or raises a human ticket) and records every request, so tests can assert what each
+track was - and was not - shown.
 """
 
 from __future__ import annotations
@@ -19,6 +19,14 @@ class MockBackend:
     def __init__(self, responses: dict[str, AgentResponse | Callable[[AgentRequest], AgentResponse]] | None = None):
         self.responses = dict(responses or {})
         self.requests: list[AgentRequest] = []
+
+    @property
+    def roles(self) -> frozenset[str]:
+        return frozenset(self.responses)
+
+    def describe(self) -> dict:
+        """What a run report says about the backend (as ChatBackend.describe)."""
+        return {"name": self.name, "revision": "", "calls": len(self.requests)}
 
     def run(self, request: AgentRequest) -> AgentResponse:
         self.requests.append(request)

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from node3.agents import AgentResponse, MockBackend
-from node3.gates.repair import FIXERS, RepairBudget, backend_repair, guarded
+from node3.agents import MockBackend
+from node3.gates.repair import FIXERS, RepairBudget, guarded
 from node3.gates.runner import GateRunner
 from node3.gates.sandbox import HostExecutor
 from node3.gates.static_check import run_static_check
@@ -131,28 +131,6 @@ def test_budget_exhaustion_stops_the_loop(pkg_copy):
     edit(pkg, "tests/Dockerfile", "RUN mkdir -p /logs/verifier /root/results\n", "")
     runner, res = g1(pkg, budget=RepairBudget(total=0))
     assert res.status == "FAIL" and runner.out.repairs == []
-
-
-def test_backend_repair_without_answer_is_no_fix(pkg_copy):
-    pkg = pkg_copy("sci2env")
-    rec = backend_repair(pkg, MockBackend(), 1, "oracle", "sig", "solution", {}, "boom")
-    assert rec.outcome == "no_fix"
-
-
-def test_backend_repair_is_scoped_to_its_track(pkg_copy):
-    pkg = pkg_copy("sci2env")
-    rogue = MockBackend({"repair": AgentResponse(files={"tests/node3_acceptance.json": "{}"})})
-    rec = backend_repair(pkg, rogue, 1, "oracle", "sig", "solution", {}, "boom")
-    assert rec.outcome == "no_fix" and "OutputScopeError" in rec.note
-    assert (pkg / "tests/node3_acceptance.json").read_text() != "{}"
-
-
-def test_backend_patch_is_applied_inside_its_track(pkg_copy):
-    pkg = pkg_copy("sci2env")
-    good = MockBackend({"repair": AgentResponse(files={"solution/helper.py": "X = 1\n"})})
-    rec = backend_repair(pkg, good, 1, "oracle", "sig", "solution", {}, "boom")
-    assert rec.outcome == "applied" and (pkg / "solution/helper.py").exists()
-    assert not [f for f in run_static_check(pkg, "sci2env") if f.level == "FAIL"]
 
 
 def test_fixer_registry():

@@ -30,6 +30,33 @@ def test_build_plan_passes_site_build_args(built, tmp_path):
     assert cmds[0].endswith("/environment") and cmds[1].endswith("/tests")
 
 
+class _Builds(LocalRunner):
+    """A runner whose docker builds end as scripted."""
+
+    def __init__(self, *results: CmdResult):
+        self.results, self.scripts = list(results), []
+
+    def exec_script(self, script, timeout, label):
+        self.scripts.append(script)
+        return self.results.pop(0)
+
+
+def test_a_failed_build_says_why_and_a_network_error_is_tried_again(built, tmp_path):
+    slow = CmdResult(1, "#8 12.3 ReadTimeoutError: HTTPConnectionPool(host='mirror'): Read timed out.\nERROR: failed to solve", 9.0)
+    runner = _Builds(slow, CmdResult(0, "#9 DONE", 3.0), CmdResult(0, "#9 DONE", 3.0))
+    ok, log, cmds, _ = DockerExecutor(built["sci2env"], tmp_path / "work", runner).build()
+    assert ok and len(runner.scripts) == 3 and "attempt 2, rc=0" in log and "Read timed out" in log
+    assert all(s.startswith("BUILDKIT_PROGRESS=plain docker build -t node3/") for s in runner.scripts)
+    assert not any(" -q " in c for c in cmds)  # quiet mode would hide what a step printed
+    wrong = CmdResult(1, "#8 4.1 ERROR: No matching distribution found for numpy==99.0\nERROR: failed to solve", 5.0)
+    runner = _Builds(wrong)
+    ok, log, _, _ = DockerExecutor(built["sci2env"], tmp_path / "work2", runner).build()
+    assert not ok and len(runner.scripts) == 1 and "No matching distribution found for numpy==99.0" in log
+    runner = _Builds(slow, slow, slow)
+    ok, log, _, _ = DockerExecutor(built["sci2env"], tmp_path / "work3", runner).build()
+    assert not ok and len(runner.scripts) == 3 and "attempt 3, rc=1" in log
+
+
 def test_agent_plan_oracle_vs_nop(built, tmp_path):
     ex = _dry(built["sci2env"], tmp_path)
     oracle = " \n".join(ex.run_agent("oracle", True).commands)

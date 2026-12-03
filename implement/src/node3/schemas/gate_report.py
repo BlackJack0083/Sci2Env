@@ -105,6 +105,8 @@ class GateReport(StrictModel):
     gates: list[GateResult] = Field(default_factory=list)
     repairs: list[RepairAttempt] = Field(default_factory=list)
     tickets: list[HumanTicket] = Field(default_factory=list)
+    model: dict[str, Any] = Field(default_factory=dict)  # the model that was asked, if any: name, revision,
+    # sha256 of the endpoint, number of requests, and which files it wrote (never the address or the key)
     task_dir: str = ""  # node3 implement: the expert's directory the package was written back to
     written_back: list[str] = Field(default_factory=list)  # files changed in task_dir (removed ones: "-path")
     created_at: str = ""

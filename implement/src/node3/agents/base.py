@@ -2,9 +2,13 @@
 
 The pipeline never imports a model SDK. Every request carries
   * role       - what the backend is asked to do,
-  * context    - an already isolation-filtered dict (Track A never sees truth/acceptance,
-                 Track B never sees the reference solution),
+  * task       - the instructions for this role, in full,
+  * context    - the materials, already filtered for isolation (Track A never sees the criteria,
+                 reference values or examples; Track B and the example writer never see the solution),
   * allowed_outputs - path globs the response may write; anything else is rejected.
+
+A backend says which roles it can do (``roles``). The pipeline asks only for those; for the others
+it does what it did before there was a model: a ticket for a person.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-Role = Literal["spec_extract", "spec_audit", "track_a", "track_b", "repair"]
+Role = Literal["spec_extract", "environment", "track_a", "track_b", "examples"]
 
 
 class AgentRequest(BaseModel):
@@ -32,12 +36,28 @@ class AgentResponse(BaseModel):
 
 class AgentBackend(Protocol):
     name: str
+    roles: frozenset[str] | set[str]
 
     def run(self, request: AgentRequest) -> AgentResponse: ...
 
 
+def can(backend, role: str) -> bool:
+    """Does this backend generate for the role?"""
+    return backend is not None and role in getattr(backend, "roles", ())
+
+
 class OutputScopeError(ValueError):
     pass
+
+
+class ReplyError(ValueError):
+    """A reply that cannot be read (a broken data block). Like a file outside the scope, it is the
+    backend's mistake: the pipeline says so and asks again."""
+
+
+class ModelError(RuntimeError):
+    """The model service could not be used (network, credentials, an unusable reply). Engineering, never
+    the expert's problem. The text carries no credential."""
 
 
 def enforce_scope(request: AgentRequest, response: AgentResponse) -> AgentResponse:
