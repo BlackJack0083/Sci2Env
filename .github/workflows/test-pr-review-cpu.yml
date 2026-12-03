@@ -1,0 +1,45 @@
+name: PR review and Harbor CPU smoke
+on:
+  push:
+    branches: [test/pr-review-harbor-cpu]
+permissions:
+  contents: read
+jobs:
+  reviews:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - name: Exercise the review transitions
+        working-directory: tests
+        run: ../.venv/bin/python -m unittest -v test_pr_review test_review_labels test_checks_passed
+  sandbox:
+    uses: ./.github/workflows/validate-task-auto.yml
+    with:
+      head: ${{ github.sha }}
+      task: tests/fixtures/sandbox-photometry
+      backend: docker
+  judge-without-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv tool install --python 3.12 'harbor==0.27.0'
+      - name: Confirm a reviewer that writes no report cannot pass
+        run: |
+          task=tests/fixtures/sandbox-photometry
+          sed -e "s|{{TASK_PATH}}|$task|g" -e "s|{{TASK_SLUG}}|${task##*/}|g" rubrics/task-implementation.toml > rubric.toml
+          docker ps -aq | sort > "$RUNNER_TEMP/containers-before"
+          if harbor check "$task" -a nop -e docker -r rubric.toml -o jobs --job-name review; then
+            echo 'An absent rubric report passed unexpectedly'
+            exit 1
+          fi
+          jq -e '.results | length == 1 and (.[0].error | contains("did not produce a valid result"))' jobs/review/check_report.json
+          docker ps -aq | sort > "$RUNNER_TEMP/containers-after"
+          diff -u "$RUNNER_TEMP/containers-before" "$RUNNER_TEMP/containers-after"

@@ -1,0 +1,13 @@
+schema_version = "1.4"
+artifacts = ["/app/median.txt"]
+
+[environment]
+cpus = 1
+memory_mb = 1024
+
+[verifier]
+environment_mode = "separate"
+
+[verifier.environment]
+cpus = 1
+memory_mb = 1024
