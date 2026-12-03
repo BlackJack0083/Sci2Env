@@ -26,7 +26,12 @@ def results(mode, attempts):
             scores.append(str(score))
         return "Trial rewards: " + ", ".join(scores)
     report = json.loads((root / "check_report.json").read_text())["results"]
-    expected = [c["name"] for c in tomllib.loads(Path("rubric.toml").read_text())["criteria"]]
+    return format_review(report, Path("rubric.toml").read_text())
+
+
+def format_review(report, rubric):
+    """Format a complete Harbor report in the order of the trusted rubric."""
+    expected = [c["name"] for c in tomllib.loads(rubric)["criteria"]]
     if len(report) != 1 or report[0].get("error") or set(report[0]["checks"]) != set(expected):
         raise ValueError("Incomplete Harbor rubric report")
     lines = []
