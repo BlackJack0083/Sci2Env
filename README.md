@@ -1,5 +1,9 @@
 # Sci2Env
 
+本分支 `feature/gitlab-h-sandbox-review` 用于内网 GitLab 迁移。GitHub Actions 维护在 `main`。两端共用任务包格式、实现 CLI、rubric 和验收规则。GitLab 的接入进度、目录约定和运行配置见[迁移说明](tools/lab_review/GITLAB.md)。
+
+## GitHub 主线
+
 Sci2Env 通过 GitHub Actions 管理科研任务提案、人工评审和任务包检查。上游以专家账号创建 PR，题面放在 `tasks/<domain>/<field>/<task>/instruction.md`。
 
 ## 提案如何评审

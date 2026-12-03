@@ -2,6 +2,19 @@
 
 工作流使用项目现有的内网 Runner。一次 MR 评论触发短时的提交作业，另一个定时作业收取结果。Harbor 在 H 的 CPU Sysbox 中运行。Runner 应能访问 GitLab API、H 和内网 S3，并提供 Git、Python 和 uv；uv 可使用内网索引或预热的依赖缓存。
 
+## 分支和任务目录
+
+| 用途 | 分支 | 任务材料的位置 |
+|---|---|---|
+| GitHub Actions | `main` | 同一仓库中的 `tasks/<domain>/<field>/<task>/` |
+| 内网 GitLab 迁移 | `feature/gitlab-h-sandbox-review` | 一题一仓的目标布局为 `scienv/<domain>/<field>/<task>` 项目的根目录 |
+
+新 GitLab 任务仓库直接提交 `instruction.md`、`environment/`、`solution/`、`tests/` 以及任务所需的 `data/`、`tools/` 等文件。仓库根目录就是这道题的任务包目录。例如，验证脚本在两个平台的任务包内都叫 `tests/test.sh`。GitLab 的二级群组提供学科信息。
+
+当前 GitLab 工作流仍在同一项目中按原 `tasks/<domain>/<field>/<task>/` 读取和写回。下面的配置用于这种联调布局。一题一仓还需要接入任务项目的 MR、将仓库根目录映射为 CLI 输入，并按相对路径写回该 MR。
+
+任务生成（`implement/`）、评审标准（`rubrics/`）和静态检查（`ci_checks/`）沿用同一份代码。通用规则在 `main` 维护并同步到迁移分支；GitLab 事件、权限、Runner、MR 回写和任务定位在迁移分支适配。
+
 ## 接入测试项目
 
 1. 将本分支推到测试项目，保护用作控制端的分支。默认使用项目的受保护默认分支；单独联调时，将项目变量 `SCI2ENV_GITLAB_REVIEW_REF` 设为受保护的测试分支名，样题 MR 也以该分支为目标。受信任的 CI、rubric 和 worker 从控制分支读取。MR head 只用于打包任务目录。
