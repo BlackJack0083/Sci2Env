@@ -31,6 +31,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.comparison = {"status": "ahead", "files": [{"filename": self.task + "/instruction.md"}]}
         self.text = "从给定光变曲线估计周期，结果用秒表示。"
         self.comments = []
+        self.timeline = []
         self.requests = set()
         self.draft = False
         self.pr_state = "open"
@@ -59,6 +60,8 @@ class ProposalEventsTest(unittest.TestCase):
                 "updated_at": f"2026-12-01T10:00:{self.clock:02d}Z"}
 
     def api(self, url, *args):
+        if "/timeline?" in url:
+            return [self.timeline]
         if url.endswith("/pulls/1"):
             if args:
                 self.assertEqual(args, ("-X", "PATCH", "-f", "state=closed"))
@@ -205,6 +208,47 @@ gh() {
         reviewer = reconcile({"repository": {"default_branch": "main"}}, repo, 1, head or self.head)
         if reviewer:
             proposal_review.api(f"{repo}/pulls/1/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={reviewer}")
+
+    def sync_native(self):
+        reconcile({"repository": {"default_branch": "main"}}, "repos/example/science", 1,
+                  self.head, read_native_revision=True)
+
+    def test_native_change_request_revises_the_assigned_round_once(self):
+        self.event("opened")
+        self.sync()
+        notice = self.comments[-1]
+        review = {"event": "reviewed", "state": "changes_requested", "id": 37,
+                  "commit_id": self.head, "user": {"login": "Scientist"}}
+        self.timeline = [{"event": "commented", "id": notice["id"]}, review]
+        self.sync_native()
+        self.sync_native()
+        self.assertEqual(self.states().count("revision-requested"), 1)
+        self.assertEqual(proposal_review.proposal_record(self.comments[-1])["source_review"], 37)
+        self.assertIn("#pullrequestreview-37", self.comments[-1]["body"])
+        self.assertEqual(self.labels, {"science", "waiting on author"})
+        self.assertFalse(self.requests)
+        self.assertEqual(self.pr_state, "open")
+        self.head = "c" * 40
+        self.event("synchronize")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "waiting on reviewer"})
+
+    def test_native_revision_ignores_old_rounds_reviews_and_package_review(self):
+        self.event("opened")
+        self.sync()
+        review = {"event": "reviewed", "state": "changes_requested", "id": 9,
+                  "commit_id": self.head, "user": {"login": "scientist"}}
+        self.timeline = [review, {"event": "commented", "id": self.comments[-1]["id"]},
+                         {**review, "id": 10, "state": "approved"}, {**review, "id": 11, "state": "commented"},
+                         {**review, "id": 12, "user": {"login": "other"}},
+                         {**review, "id": 13, "commit_id": "f" * 40}, {**review, "id": 14},
+                         {"event": "review_dismissed", "dismissed_review": {"review_id": 14}}]
+        self.sync_native()
+        self.assertEqual(self.states()[-1], "submitted")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nReady.")
+        self.timeline.append({**review, "id": 15})
+        self.sync_native()
+        self.assertEqual(self.states()[-1], "approved")
 
     def test_workflow_commands_exchange_files_and_reject_a_duplicate_decision(self):
         repo = {"default_branch": "main", "private": True}

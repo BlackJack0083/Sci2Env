@@ -349,12 +349,13 @@ def assignment_comment(repo, plan):
                  "native_request": "open", "scoped_commands": True}
     ref = decision_ref(submitted)
     return comment_body(
-        f"请 `{reviewer}` 审核提案 `{task}`。在 **Conversation** 新发一条评论，首行复制一条命令，下一行写明理由。\n\n"
+        f"请 `{reviewer}` 审核提案 `{task}`。需要返修时，直接在 **Review changes → Request changes** "
+        "填写意见并提交即可。也可以在 **Conversation** 新发一条评论，首行复制命令，下一行写明理由。\n\n"
         f"| 提案裁决 | 本轮命令 |\n| --- | --- |\n"
         f"| 通过提案 | `/proposal-approve {ref}` |\n"
         f"| 请作者修改后重审 | `/proposal-revise {ref}` |\n"
         f"| 拒绝提案并关闭 PR | `/proposal-decline {ref}` |\n\n"
-        "任务包送审后，再使用 GitHub 的 **Review changes** 提交评审。", submitted)
+        "通过提案请使用表中的批准命令。", submitted)
 
 
 def record_decision(event, repo, number, head):
@@ -381,7 +382,35 @@ def record_decision(event, repo, number, head):
         return decide(endpoint, event, latest_review(cycle), task, author, reviewer_pool(task, author))
 
 
-def reconcile_requests(repo, number, pr):
+def native_revision(repo, number, pr, assignment):
+    """Find a live change request submitted by this round's reviewer after their invitation."""
+    notice, record = assignment
+    author = pr["user"]["login"].lower()
+    if record["reviewer"] not in reviewer_pool(record["path"], author) or record["judge"] != judge_identity():
+        return
+    timeline = items(f"{repo}/issues/{number}/timeline")
+    start = next((i for i, event in enumerate(timeline)
+                  if event["event"] == "commented" and event["id"] == notice["id"]), len(timeline))
+    dismissed = set()
+    for event in reversed(timeline[start + 1:]):
+        if event["event"] == "review_dismissed":
+            dismissed.add(event["dismissed_review"]["review_id"])
+        elif (event["event"] == "reviewed" and event["state"].upper() == "CHANGES_REQUESTED"
+              and event["id"] not in dismissed and event["user"]["login"].lower() == record["reviewer"]
+              and same_materials(repo, record, event["commit_id"], record["path"])):
+            current = api(f"{repo}/pulls/{number}")
+            if (current["state"] != "open" or current["head"]["sha"] != pr["head"]["sha"]
+                    or current["base"]["ref"] != pr["base"]["ref"]):
+                return
+            result = {**record, "state": "revision-requested", "source_review": event["id"]}
+            link = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo.removeprefix('repos/')}/pull/{number}#pullrequestreview-{event['id']}"
+            post(f"{repo}/issues/{number}/comments",
+                 f"提案 `{decision_ref(record)}` 已登记返修。@{author} 请按[领域评审人的修改意见]({link})"
+                 "更新提案材料，并推送到本 PR 重新送审。", result)
+            return result
+
+
+def reconcile_requests(repo, number, pr, *, read_native_revision=False):
     """Retire outdated proposal requests and identify a missing request for this round."""
     issue = f"{repo}/issues/{number}"
     endpoint = f"{repo}/pulls/{number}/requested_reviewers"
@@ -405,6 +434,9 @@ def reconcile_requests(repo, number, pr):
     if (not returned_by_model and latest and latest["state"] == "submitted"
             and same_materials(repo, latest, pr["head"]["sha"], latest["path"])):
         pending = latest
+        if read_native_revision and (revision := native_revision(repo, number, pr, submissions[-1])):
+            latest = revision
+            pending = None
     requested = {user["login"].lower() for user in pr["requested_reviewers"]}
     wanted = pending["reviewer"] if pending else None
     for comment, record in submissions:
@@ -463,13 +495,13 @@ def current_verdict(repo, number, head):
     return versioned_verdict(repo, latest, head)
 
 
-def reconcile(event, repo, number, head, outputs=None):
+def reconcile(event, repo, number, head, outputs=None, *, read_native_revision=False):
     """Reflect the last human verdict for this revision in the PR sidebar."""
     pr = api(f"{repo}/pulls/{number}")
     if (pr["state"] != "open" or pr["head"]["sha"] != head
             or pr["base"]["ref"] != event["repository"]["default_branch"]):
         return
-    latest, missing, waiting = reconcile_requests(repo, number, pr)
+    latest, missing, waiting = reconcile_requests(repo, number, pr, read_native_revision=read_native_revision)
     issue = f"{repo}/issues/{number}"
     managed = set(VERDICT_LABELS.values())
     if waiting is not None:
@@ -504,11 +536,15 @@ def close_declined(event, repo, number, head):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("prepare", "materials", "format-feedback", "assignment", "decision", "reconcile", "labels", "close", "gate"))
+    parser.add_argument("step", choices=("prepare", "materials", "format-feedback", "assignment", "decision", "native-revision", "reconcile", "labels", "close", "gate"))
     step = parser.parse_args().step
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repo = f"repos/{os.environ['GITHUB_REPOSITORY']}"
     number = int(os.environ["PR_NUMBER"])
+    if step == "native-revision":
+        head = api(f"{repo}/pulls/{number}")["head"]["sha"]
+        reconcile(event, repo, number, head, read_native_revision=True)
+        return
     head = os.environ["REVIEW_HEAD"]
     work = Path(os.environ["RUNNER_TEMP"])
     state = work / "proposal-round.json"

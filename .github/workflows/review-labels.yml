@@ -76,6 +76,16 @@ jobs:
         run: |
           uv sync --locked --python 3.12 --project .
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Record a proposal revision requested through GitHub review
+        if: github.event_name == 'workflow_run' && inputs.pr_number == ''
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.number }}
+          SCI2ENV_REVIEWERS: ${{ vars.SCI2ENV_REVIEWERS }}
+          SCI2ENV_REVIEWERS_BY_FIELD: ${{ vars.SCI2ENV_REVIEWERS_BY_FIELD }}
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
+        run: python3 .github/scripts/proposal_review.py native-revision
       - name: Read native review decisions
         id: reviews
         env:
