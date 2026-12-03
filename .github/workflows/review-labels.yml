@@ -1,0 +1,69 @@
+name: Review Labels
+
+# Read native reviews on the current head and update the approval labels and final slot.
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        type: string
+        required: true
+  workflow_run:
+    workflows: ["Review Labels Trigger"]
+    types: [completed]
+  pull_request_target:
+    types: [ready_for_review, converted_to_draft, synchronize, reopened, review_requested]
+
+permissions: {}
+jobs:
+  resolve:
+    if: >-
+      github.event_name != 'workflow_run' || inputs.pr_number != '' ||
+      (github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_run' && inputs.pr_number == ''
+        with:
+          name: review-context
+          path: context
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - id: pr
+        env:
+          NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          if [[ -z "$NUMBER" ]]; then NUMBER=$(cat context/pr-number); fi
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+
+  reconcile:
+    needs: resolve
+    runs-on: ubuntu-latest
+    concurrency:
+      group: scientific-pr-review-${{ needs.resolve.outputs.number }}
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Install project dependencies
+        run: |
+          uv sync --locked --python 3.12 --project .
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Sync review labels and request outstanding reviews
+        env:
+          PR: ${{ needs.resolve.outputs.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/pr_review.py "$PR"

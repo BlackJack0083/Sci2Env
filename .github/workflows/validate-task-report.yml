@@ -8,7 +8,7 @@ on:
     types: [completed]
 
 permissions:
-  actions: read
+  actions: write
   contents: read
   checks: write
   pull-requests: write
@@ -86,6 +86,8 @@ jobs:
           [[ "$task" =~ ^tasks/([a-z0-9]+(-[a-z0-9]+)*/){2}[a-z0-9]+(-[a-z0-9]+)*$ ]] || exit 0
           tasks='[]'
           manual='[]'
+          static=$(jq -er '.jobs[] | select(.name == "Package rules / Static checks") | .conclusion' jobs.json)
+          jq -n --arg t "$task" --arg c "$static" '{($t): $c}' > static.json
           mkdir -p "results/$(dirname "$task")"
           if [[ "$MODE" == "manual" ]]; then
             manual=$(jq -nc --arg t "$task" '[{path:$t,reason:"requires a dedicated backend or accelerator"}]')
@@ -119,17 +121,11 @@ jobs:
           path: comment.md
       - name: Post execution check on the tested commit
         if: steps.render.outputs.current == 'true'
-        run: bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json
-
-  reviewers:
-    needs: report
-    if: needs.report.outputs.current == 'true'
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-      pull-requests: write
-      checks: write
-    uses: ./.github/workflows/checks-passed.yml
-    with:
-      pr_number: ${{ needs.report.outputs.number }}
+        run: |
+          bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" static.json static-checks
+          bash base/.github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" conclusions.json
+      - name: Refresh automated checks on the PR
+        if: steps.render.outputs.current == 'true'
+        env:
+          PR: ${{ steps.resolve.outputs.number }}
+        run: gh workflow run checks-passed.yml --repo "$GITHUB_REPOSITORY" -f pr_number="$PR"

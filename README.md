@@ -131,7 +131,7 @@ gpu_types = ["A100"]
 2. 两人分别使用 GitHub 原生 **Approve** 或 **Request changes**。标签显示各角色决定和当前等候方。两人批准同一提交后才邀请终审人；终审通过后，`scientific-pr-review` Check 成功。维护者决定合并。若要强制限制合并，在适用的 GitHub ruleset 中要求该 Check；应用到整个仓库前需考虑不走任务验收的基础设施 PR。
 3. 专家在原 PR 返修并写回后，按新提交重新验证和收集批准。撤销审批、换人、迟到的事件或重复运行时，默认分支上的工作流都会从 GitHub 重新读取本提交的原生 review。维护者可评论 `/reassign technical @login`、`/reassign domain`、`/reassign @login`；单独 `/reassign` 为本提交尚未作出决定的并行角色换人。点名的接替者须在对应池中。
 
-[checks-passed.yml](.github/workflows/checks-passed.yml) 承担上游 checks-passed、review-labels 和 reassign-reviewer 的分派及状态更新职责。[review-labels-trigger.yml](.github/workflows/review-labels-trigger.yml) 从只读 review 事件传递 PR 编号。[pick_reviewer.py](.github/scripts/pick_reviewer.py) 和 [slot_marker.py](.github/scripts/slot_marker.py) 源自 TBS。Sci2Env 直接使用已有的提案批准记录和 execution-checks，后者覆盖静态检查和 Oracle/Nop。机器人标记限定为可信评论；此仓库没有上游的旧式角色记录迁移需求。
+[checks-passed.yml](.github/workflows/checks-passed.yml) 在自动检查结束后汇总当前提交的静态检查、实现评审和执行验证，更新同一条 PR 状态评论。报告工作流写入受检提交后，用 PR 编号刷新汇总。提案获批、PR 已 Ready 且静态与执行两项检查通过后，首次并行分派领域和技术评审人。实现评审供人工参考。旧提交若只有执行结果，可用 `/check` 补记静态结果。[review-labels.yml](.github/workflows/review-labels.yml) 从原生 review 更新角色标签、终审邀请和人工验收 check。[reassign-reviewer.yml](.github/workflows/reassign-reviewer.yml) 单独处理换人命令。
 
 ### Agent 怎么参与验收
 

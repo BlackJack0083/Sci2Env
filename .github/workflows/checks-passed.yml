@@ -1,58 +1,51 @@
-name: PR status and reviewer assignment
+name: PR Status & Reviewer Assignment
 
-# 包验证结束、PR 转 Ready 或评审人提交决定时，都按当前 head 重算。
-# workflow_run 只读取 PR 编号，避免将 fork 上传的评审身份或结论用于写标签。
+# Refresh the three check results when a check workflow finishes. Static checks
+# run inside "Proposal and package checks". Reports without a PR-associated
+# run (e.g. /check) dispatch this workflow after publishing on the tested SHA.
 on:
-  workflow_call:
-    inputs:
-      pr_number:
-        type: string
-        required: true
+  workflow_run:
+    workflows: ["Proposal and package checks", "Validate Task", "Task Implementation Rubric Review"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr_number:
-        type: string
+        description: PR number to refresh status for
         required: true
-        description: 重新核对状态的 PR 编号
-  workflow_run:
-    workflows: ["Review Labels Trigger"]
-    types: [completed]
-  pull_request_target:
-    types: [ready_for_review, converted_to_draft, synchronize, reopened, review_requested]
-  issue_comment:
-    types: [created]
 
 permissions: {}
 jobs:
   resolve:
     if: >-
-      (inputs.pr_number != '' || github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/reassign'))) &&
-      (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) &&
-      (github.event_name != 'workflow_run' || inputs.pr_number != '' ||
-      (github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.conclusion == 'success'))
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'workflow_dispatch' &&
+      (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.event == 'pull_request'))
     runs-on: ubuntu-latest
     permissions:
-      actions: read
+      pull-requests: read
     outputs:
       number: ${{ steps.pr.outputs.number }}
     steps:
-      - uses: actions/download-artifact@v4
-        if: github.event_name == 'workflow_run' && inputs.pr_number == ''
-        with:
-          name: review-context
-          path: context
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-      - id: pr
+      - name: Resolve PR from the completed run or dispatch
+        id: pr
         env:
-          NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          FORK: ${{ github.event.workflow_run.head_repository.owner.login }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
-          if [[ -z "$NUMBER" ]]; then NUMBER=$(cat context/pr-number); fi
-          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
+          if [[ -z "$NUMBER" ]]; then
+            NUMBER=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f base="$BASE" -f head="$FORK:$BRANCH" |
+              jq -r --arg sha "$SHA" '[.[] | select(.head.sha == $sha)] | if length == 1 then .[0].number else empty end')
+          fi
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 0
           echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
 
-  reconcile:
+  evaluate-and-assign:
     needs: resolve
+    if: needs.resolve.outputs.number != ''
     runs-on: ubuntu-latest
     concurrency:
       group: scientific-pr-review-${{ needs.resolve.outputs.number }}
@@ -61,22 +54,247 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      checks: write
+      checks: read
+    outputs:
+      task: ${{ steps.pr-info.outputs.task }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ needs.resolve.outputs.number }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - name: Install project dependencies
+      - name: Extract PR info
+        id: pr-info
         run: |
-          uv sync --locked --python 3.12 --project .
-          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      - name: Assign reviewers and sync review labels
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          jq -e --arg base "$DEFAULT_BRANCH" '.state == "open" and .base.ref == $base' <<< "$pr" >/dev/null || exit 0
+          HEAD_SHA=$(jq -r .head.sha <<< "$pr")
+          export HEAD_SHA
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR" >> "$GITHUB_OUTPUT"
+          jq -r '"draft=" + (.draft|tostring)' <<< "$pr" >> "$GITHUB_OUTPUT"
+          # Proposals and implementations share a PR. Only approved task revisions enter package review.
+          PYTHONPATH=.github/scripts uv run --locked --python 3.12 python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import os
+          from proposal_review import current_verdict
+          record = current_verdict("repos/" + os.environ["REPO"], os.environ["PR"], os.environ["HEAD_SHA"])
+          if record.get("state") == "approved":
+              print("task=" + record["path"])
+          PYTHON
+
+      - name: Check status of all workflows
+        if: steps.pr-info.outputs.task != ''
+        id: status
         env:
-          PR: ${{ needs.resolve.outputs.number }}
-          ACTOR: ${{ github.event.comment.user.login }}
-          REASSIGN: ${{ inputs.pr_number == '' && github.event_name == 'issue_comment' && github.event.comment.body || '' }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/pr_review.py "$PR"
+          TASK: ${{ steps.pr-info.outputs.task }}
+        run: |
+          RUNS_URL="$GITHUB_SERVER_URL/$REPO/actions/runs/"
+          CHECK_RUNS=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" --paginate |
+            jq -c --arg base "$RUNS_URL" '.check_runs[] | select(.app.slug == "github-actions")
+              | select((.details_url // "") | startswith($base) and (ltrimstr($base) | test("^[0-9]+$")))')
+          for pair in "static:static-checks" "review:rubric-review" "validate:execution-checks"; do
+            link=$(jq -sr --arg name "${pair#*:} ($TASK)" 'map(select(.name == $name)) | max_by(.id).details_url // empty' <<< "$CHECK_RUNS")
+            echo "${pair%%:*}_link=${link:-$GITHUB_SERVER_URL/$REPO/pull/$PR/checks}" >> "$GITHUB_OUTPUT"
+          done
+          # A validation run has one execution-checks job per changed task.
+          # Keep the newest run of EACH job name (re-runs leave older records
+          # attached to the SHA), then require every task's job to pass.
+          get_check_status() {
+            local name="$1"
+            local latest
+            latest=$(echo "$CHECK_RUNS" | jq -s --arg name "$name" \
+              '[.[] | select(.name == $name)] | group_by(.name) | map(max_by(.id))')
+            if [ "$(echo "$latest" | jq 'length')" -eq 0 ]; then
+              echo "not_applicable"
+            elif echo "$latest" | jq -e 'any(.[]; .status == "completed" and .conclusion != "success")' >/dev/null; then
+              echo "fail"
+            elif echo "$latest" | jq -e 'any(.[]; .status != "completed")' >/dev/null; then
+              echo "pending"
+            else
+              echo "pass"
+            fi
+          }
+
+          STATIC_STATUS=$(get_check_status "static-checks ($TASK)")
+          REVIEW_STATUS=$(get_check_status "rubric-review ($TASK)")
+          VALIDATE_STATUS=$(get_check_status "execution-checks ($TASK)")
+
+          echo "static=$STATIC_STATUS" >> $GITHUB_OUTPUT
+          echo "review=$REVIEW_STATUS" >> $GITHUB_OUTPUT
+          echo "validate=$VALIDATE_STATUS" >> $GITHUB_OUTPUT
+
+          # Determine overall status.
+          #
+          # The reviewer-assignment GATE is the two MECHANICAL checks only:
+          # static-checks and execution-checks. Both are deterministic and post
+          # their own self-explaining comments, so a failure is unambiguous and
+          # the author knows exactly what to fix.
+          #
+          # The rubric review (REVIEW_STATUS) is an LLM judgment — useful signal,
+          # but it can be stale or wrong (e.g. flagging a since-relaxed naming
+          # rule), and blocking human reviewers on an advisory LLM check left
+          # PRs stuck over nits. So the rubric NO LONGER gates assignment; it
+          # still runs and posts its comment, and the status comment surfaces a
+          # failing rubric as advisory once the mechanical checks are green.
+          #
+          # Only "pass" counts as passing. "not_applicable" means the check-run
+          # doesn't exist yet (matrix jobs haven't started), so treat it as
+          # pending to avoid premature reviewer assignment.
+          ALL_PASSED=true
+          SOME_PENDING=false
+          for status in "$STATIC_STATUS" "$VALIDATE_STATUS"; do
+            if [ "$status" = "pass" ]; then
+              : # explicitly passing
+            elif [ "$status" = "fail" ]; then
+              ALL_PASSED=false
+            else
+              # pending, not_applicable, unknown — all treated as not yet passing
+              SOME_PENDING=true
+              ALL_PASSED=false
+            fi
+          done
+
+          echo "all_passed=$ALL_PASSED" >> $GITHUB_OUTPUT
+          echo "some_pending=$SOME_PENDING" >> $GITHUB_OUTPUT
+
+          echo "Static: $STATIC_STATUS | Review: $REVIEW_STATUS | Validate: $VALIDATE_STATUS"
+
+      - name: Assign domain and technical reviewers
+        id: assign
+        if: steps.status.outputs.all_passed == 'true' && steps.pr-info.outputs.draft == 'false'
+        run: uv run --locked --python 3.12 python .github/scripts/pr_review.py "$PR" --assign-initial "$HEAD_SHA"
+
+      - name: Build and post status comment
+        if: steps.pr-info.outputs.task != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr-info.outputs.pr_number }}
+          DRAFT: ${{ steps.pr-info.outputs.draft }}
+          ALL_PASSED: ${{ steps.status.outputs.all_passed }}
+          SOME_PENDING: ${{ steps.status.outputs.some_pending }}
+          STATIC_STATUS: ${{ steps.status.outputs.static }}
+          REVIEW_STATUS: ${{ steps.status.outputs.review }}
+          VALIDATE_STATUS: ${{ steps.status.outputs.validate }}
+          STATIC_LINK: ${{ steps.status.outputs.static_link }}
+          REVIEW_LINK: ${{ steps.status.outputs.review_link }}
+          VALIDATE_LINK: ${{ steps.status.outputs.validate_link }}
+          DOMAIN_REVIEWER: ${{ steps.assign.outputs.domain }}
+          TECHNICAL_REVIEWER: ${{ steps.assign.outputs.technical }}
+          HEAD_SHA: ${{ steps.pr-info.outputs.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEWER_ASSIGNED: ${{ steps.assign.outputs.assigned }}
+        run: |
+          status_emoji() {
+            case "$1" in
+              pass) echo "✅" ;;
+              fail) echo "❌" ;;
+              pending|not_applicable) echo "⏳" ;;
+              *) echo "❓" ;;
+            esac
+          }
+
+          # Always render a linked list of the three check stickies so reviewers
+          # can open the corresponding runs regardless of pass/fail/pending state.
+          render_check_list() {
+            for pair in "Static checks:$STATIC_STATUS:$STATIC_LINK" "Autoreview:$REVIEW_STATUS:$REVIEW_LINK" "Validation:$VALIDATE_STATUS:$VALIDATE_LINK"; do
+              NAME="${pair%%:*}"
+              REST="${pair#*:}"
+              STATUS="${REST%%:*}"
+              LINK="${REST#*:}"
+              echo "- $(status_emoji "$STATUS") [${NAME}](${LINK})"
+            done
+          }
+
+          {
+            if [ "$ALL_PASSED" = "true" ]; then
+              echo "### Automated Checks ✅"
+              echo ""
+
+              REVIEWERS=""
+              [ -n "$DOMAIN_REVIEWER" ] && [ "$DOMAIN_REVIEWER" != "NONE" ] && REVIEWERS="@${DOMAIN_REVIEWER}"
+              if [ -n "$TECHNICAL_REVIEWER" ] && [ "$TECHNICAL_REVIEWER" != "NONE" ]; then
+                REVIEWERS="${REVIEWERS:+$REVIEWERS and }@${TECHNICAL_REVIEWER}"
+              fi
+              # The mechanical checks (static + execution) gate assignment.
+              if [ "$DRAFT" = "true" ]; then
+                echo "Mechanical checks passed. Mark the PR ready for review to request reviewers."
+              elif [ -n "$REVIEWERS" ]; then
+                echo "Mechanical checks passed. Assigned reviewers: ${REVIEWERS}."
+              elif [ "$REVIEWER_ASSIGNED" = "true" ]; then
+                echo "Mechanical checks passed. Reviewers are already assigned."
+              else
+                echo "Mechanical checks passed."
+              fi
+              echo ""
+              render_check_list
+              echo ""
+              # The rubric review is advisory and does not gate assignment, so
+              # surface it here when it failed or hasn't finished.
+              if [ "$REVIEW_STATUS" = "fail" ]; then
+                echo "> ⚠️ The **rubric review** flagged items (see the **Task Implementation Rubric Review** comment on this PR). This is **advisory** — it does not block assignment. Reviewers will weigh in; address the points you agree with, and say so on the PR if you think the rubric is wrong."
+                echo ""
+              elif [ "$REVIEW_STATUS" = "pending" ] || [ "$REVIEW_STATUS" = "not_applicable" ]; then
+                echo "> ℹ️ No completed **rubric review** is available; its result is advisory and won't change the assignment."
+                echo ""
+              fi
+              echo "**Review process:**"
+              echo "1. Two reviewers — a **domain** reviewer and a **technical** reviewer — review your task in parallel. Each submits a GitHub review with **Approve** or **Request changes**."
+              echo "2. If changes are requested, push fixes and [run checks locally](${GITHUB_SERVER_URL}/${REPO}/blob/${DEFAULT_BRANCH}/README.md)."
+              echo "3. After **both** reviewers approve, a **final reviewer** (bar-raiser) does a last stress-test pass before the task is merged."
+            elif [ "$SOME_PENDING" = "true" ]; then
+              echo "### Automated Checks ⏳"
+              echo ""
+              echo "Some checks are still running. This comment will update as results become available."
+              echo ""
+              render_check_list
+            else
+              echo "### Automated Checks ❌"
+              echo ""
+              render_check_list
+              echo ""
+              echo "**A reviewer is not assigned until the mechanical checks (static + execution) pass.** Fix the failing check(s) above and [run checks locally](${GITHUB_SERVER_URL}/${REPO}/blob/${DEFAULT_BRANCH}/README.md), then push — an approved implementation update triggers validation; a maintainer runs \`/validate\` for tasks requiring a dedicated backend or to re-run. Reviewers are assigned once the mechanical checks are green. (The rubric review is advisory and does not block assignment.)"
+              echo ""
+              echo "Think a check is wrong for your task? Don't just wait — leave a comment on this PR explaining why, and a maintainer will take a look. Automated checks occasionally misfire, and we'd rather hear about it than have your PR stall."
+            fi
+
+            echo ""
+            SHORT_SHA="${HEAD_SHA:0:7}"
+            SHA_LINK="https://github.com/${REPO}/commit/${HEAD_SHA}"
+            printf '<sub><a href="%s">Ran</a> on <a href="%s"><code>%s</code></a>.</sub>\n' "$RUN_URL" "$SHA_LINK" "$SHORT_SHA"
+          } > /tmp/pr-status-comment.md
+
+          cat /tmp/pr-status-comment.md
+
+      - name: Confirm the PR still has the evaluated head
+        id: current
+        if: steps.pr-info.outputs.task != ''
+        run: |
+          current=$(gh pr view "$PR" --repo "$REPO" --json state,headRefOid --jq 'select(.state == "OPEN") | .headRefOid')
+          [[ "$current" != "$HEAD_SHA" ]] || echo "current=true" >> "$GITHUB_OUTPUT"
+      - name: Post or update status comment
+        if: steps.current.outputs.current == 'true'
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: pr-status
+          number: ${{ steps.pr-info.outputs.pr_number }}
+          path: /tmp/pr-status-comment.md
+
+  review-labels:
+    needs: [resolve, evaluate-and-assign]
+    if: needs.evaluate-and-assign.outputs.task != ''
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: write
+    uses: ./.github/workflows/review-labels.yml
+    with:
+      pr_number: ${{ needs.resolve.outputs.number }}

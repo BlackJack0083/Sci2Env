@@ -32,7 +32,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.mock("api", side_effect=self.api)
         self.mock("items", side_effect=lambda endpoint: self.reviews)
         self.mock("sync_proposal_request", return_value={"state": "approved", "path": "tasks/science/physics/task"})
-        self.mock("validated", side_effect=lambda *args: self.valid)
+        self.mock("mechanical_checks_pass", side_effect=lambda *args: self.valid)
         self.mock("find_markers", side_effect=lambda *args: [(1, self.slots)] if self.slots else [])
         self.mock("cmd_set", side_effect=lambda a: self.slots.update({s: getattr(a, s) for s in pr_review.SLOTS}))
         self.mock("update_labels", side_effect=lambda repo, pr, old, new: setattr(self, "labels", new))
@@ -66,13 +66,23 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertEqual(self.requests, {"domain", "technical"})
 
     def sync(self, cmd=""):
+        if not cmd:
+            pr_review.assign_initial("owner/repo", 1, "main", self.pr["head"]["sha"])
         pr_review.reconcile("owner/repo", 1, "main", cmd)
 
     def vote(self, who, state):
         self.reviews.append({"event": "reviewed", "id": len(self.reviews) + 1, "user": {"login": who},
                              "state": state, "commit_id": self.pr["head"]["sha"]})
         self.requests.discard(who)
+        pr_review.reconcile("owner/repo", 1, "main")
+
+    def test_review_event_cannot_assign_first_pair(self):
+        pr_review.reconcile("owner/repo", 1, "main")
+        self.assertEqual(self.requests, set())
+        self.assertFalse(self.slots)
+        self.assertFalse(pr_review.assign_initial("owner/repo", 1, "main", "stale-head"))
         self.sync()
+        self.assertEqual(self.requests, {"domain", "technical"})
 
     def test_parallel_final_revision_and_dismissal(self):
         self.pr["draft"] = True

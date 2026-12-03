@@ -28,13 +28,21 @@ def checks(repo, head, name):
                   key=lambda c: c["id"], reverse=True)
 
 
-def validated(repo, head, task):
-    runs = checks(repo, head, f"execution-checks ({task})")
+def reported_success(repo, head, name):
+    runs = checks(repo, head, name)
     # Reports written by post_execution_checks.sh link to the validation run.
     # A PR-defined Actions job of the same name has a /job/... URL.
     run_url = re.escape(f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/")
-    return bool(runs and runs[0]["status"] == "completed" and runs[0]["conclusion"] == "success"
-                and re.fullmatch(run_url + r"[0-9]+", runs[0].get("details_url") or ""))
+    latest = next((run for run in runs if re.fullmatch(run_url + r"[0-9]+", run.get("details_url") or "")), None)
+    return bool(latest and latest["status"] == "completed" and latest["conclusion"] == "success")
+
+
+def validated(repo, head, task):
+    return reported_success(repo, head, f"execution-checks ({task})")
+
+
+def mechanical_checks_pass(repo, head, task):
+    return validated(repo, head, task) and reported_success(repo, head, f"static-checks ({task})")
 
 
 def review_time(review):
@@ -135,6 +143,36 @@ def reassign(command, slots, field, author, repo, reviews, parallel):
         slots[slot] = replacement
 
 
+def assign_initial(repo, number, branch, head):
+    """Fill the parallel slots after the automated checks pass, preserving existing picks."""
+    endpoint = f"repos/{repo}/pulls/{number}"
+    pr = api(endpoint)
+    if pr["state"] != "open" or pr["draft"] or pr["base"]["ref"] != branch or pr["head"]["sha"] != head:
+        return {}
+    proposal = sync_proposal_request(f"repos/{repo}", number, pr)
+    if proposal.get("state") != "approved" or not mechanical_checks_pass(repo, head, proposal["path"]):
+        return {}
+    slots = merge_slots(find_markers(repo, number))
+    previous = slots.copy()
+    field = proposal["path"].split("/")[2]
+    author = pr["user"]["login"].lower()
+    original = {}
+    if not any(slots.values()) and any(label["name"] == "task fix" for label in pr["labels"]):
+        original = lookup(repo, proposal["path"], REVIEWER_POOL)["slots"]
+    for slot in SLOTS[:2]:
+        if not slots[slot]:
+            pool = candidates(REVIEWER_POOL, slot, field, [author, *slots.values()])
+            returning = (original.get(slot) or "").lower()
+            slots[slot] = returning if returning and returning in pool else least_loaded(repo, pool)
+    if slots != previous:
+        pr = api(endpoint)
+        if pr["state"] != "open" or pr["draft"] or pr["head"]["sha"] != head:
+            return {}
+        cmd_set(SimpleNamespace(repo=repo, pr=number, **slots))
+        api(f"{endpoint}/requested_reviewers", *[f"reviewers[]={slots[s]}" for s in SLOTS[:2] if slots[s] != previous[s]])
+    return slots
+
+
 def reconcile(repo, number, branch, command=""):
     endpoint = f"repos/{repo}/pulls/{number}"
     pr = api(endpoint)
@@ -148,7 +186,7 @@ def reconcile(repo, number, branch, command=""):
     labels = {label["name"] for label in pr["labels"]}
     markers = find_markers(repo, number)
     active = proposal.get("state") == "approved" and not pr["draft"]
-    if not active or not validated(repo, head, proposal["path"]):
+    if not active or not mechanical_checks_pass(repo, head, proposal["path"]):
         if markers or labels & LABELS:
             update_labels(repo, number, labels, set())
             update_check(repo, head, False, "等待有效的提案批准、Ready 状态和本提交的任务包验证。")
@@ -163,16 +201,12 @@ def reconcile(repo, number, branch, command=""):
         if not markers:
             raise ValueError("Reviewers have not yet been assigned")
         reassign(command, slots, field, author, repo, reviews, len(verdict(slots, reviews)[0] & set(SLOTS[:2])) == 2)
-    original = {}
-    if "task fix" in labels and not markers:
-        original = lookup(repo, proposal["path"], REVIEWER_POOL)["slots"]
-    for slot in SLOTS:
-        if slot == "final" and not all(APPROVED[s] in verdict(slots, reviews)[1] for s in SLOTS[:2]):
-            break
-        if not slots[slot]:
-            pool = candidates(REVIEWER_POOL, slot, field, [author, *slots.values()])
-            returning = (original.get(slot) or "").lower()
-            slots[slot] = returning if returning and returning in pool else least_loaded(repo, pool)
+    if not markers:
+        update_check(repo, head, False, "等待为本提交分派领域和技术评审人。")
+        return
+    if not slots["final"] and verdict(slots, reviews)[0] >= set(SLOTS[:2]):
+        pool = candidates(REVIEWER_POOL, "final", field, [author, *slots.values()])
+        slots["final"] = least_loaded(repo, pool)
     pr = api(endpoint)
     if pr["head"]["sha"] != head or pr["draft"]:
         return
@@ -205,7 +239,15 @@ def reconcile(repo, number, branch, command=""):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr", type=int)
+    parser.add_argument("--assign-initial", metavar="HEAD")
     args = parser.parse_args()
+    if args.assign_initial:
+        slots = assign_initial(os.environ["GITHUB_REPOSITORY"], args.pr, os.environ["DEFAULT_BRANCH"], args.assign_initial)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            for role in SLOTS[:2]:
+                print(f"{role}={slots.get(role, '')}", file=output)
+            print(f"assigned={'true' if any(slots.values()) else 'false'}", file=output)
+        raise SystemExit(0)
     body = os.environ.get("REASSIGN", "").strip()
     if body:
         if body.split()[0] != "/reassign":

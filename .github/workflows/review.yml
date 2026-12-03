@@ -178,6 +178,8 @@ jobs:
           name: model-result-${{ strategy.job-index }}
           path: result.txt
           if-no-files-found: error
+      - name: Record the advisory rubric outcome
+        run: jq -e 'all(.results[].checks[]; .outcome != "fail")' jobs/review/check_report.json
 
   report:
     needs: [check-trigger, post-placeholder, judge]
@@ -189,3 +191,33 @@ jobs:
       mode: review
       head: ${{ needs.check-trigger.outputs.head }}
       matrix: ${{ needs.check-trigger.outputs.matrix }}
+
+  publish-check:
+    needs: [check-trigger, judge, report]
+    if: "!cancelled() && needs.check-trigger.outputs.task != ''"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish rubric result on the tested head and refresh the PR summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ needs.check-trigger.outputs.head }}
+          TASK: ${{ needs.check-trigger.outputs.task }}
+          RESULT: ${{ needs.judge.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          current=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid --jq 'select(.state == "OPEN") | .headRefOid')
+          [[ "$current" == "$HEAD_SHA" ]] || exit 0
+          conclusion=failure
+          [[ "$RESULT" != success ]] || conclusion=success
+          jq -n --arg t "$TASK" --arg c "$conclusion" '{($t):$c}' > rubric.json
+          bash .github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD_SHA" "$RUN_URL" rubric.json rubric-review
+          gh workflow run checks-passed.yml --repo "$GITHUB_REPOSITORY" -f pr_number="$PR"

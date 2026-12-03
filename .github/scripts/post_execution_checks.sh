@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Post one `execution-checks (<task>)` check-run per task on the PR head SHA.
 #
-# Usage: post_execution_checks.sh <repo> <head_sha> <run_url> <conclusions.json>
+# Usage: post_execution_checks.sh <repo> <head_sha> <run_url> <conclusions.json> [check-name]
 #
 # `conclusions.json` is {task path: "success"|"failure"} as written by
 # render_validation_comment.py. Explicit check-runs are needed because a
@@ -11,14 +11,14 @@
 # the PR's required `execution-checks (<task>)` gate.
 set -euo pipefail
 
-REPO="$1"; HEAD_SHA="$2"; RUN_URL="$3"; CONCLUSIONS="$4"
+REPO="$1"; HEAD_SHA="$2"; RUN_URL="$3"; CONCLUSIONS="$4"; CHECK_NAME="${5:-execution-checks}"
 
 ENTRIES=$(jq -r 'to_entries[] | "\(.key)\t\(.value)"' "$CONCLUSIONS")
 FAILED=0
 while IFS=$'\t' read -r task conclusion; do
   [ -n "$task" ] || continue
   if gh api -X POST "repos/${REPO}/check-runs" \
-       -f name="execution-checks (${task})" \
+       -f name="${CHECK_NAME} (${task})" \
        -f head_sha="${HEAD_SHA}" \
        -f status="completed" \
        -f conclusion="${conclusion}" \

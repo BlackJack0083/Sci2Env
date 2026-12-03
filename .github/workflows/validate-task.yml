@@ -81,14 +81,13 @@ jobs:
 
   report:
     needs: [check-trigger, static, validation]
-    outputs:
-      full_check: ${{ steps.result.outputs.header == 'task-validation' }}
     if: "!cancelled() && needs.check-trigger.outputs.task != ''"
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
       checks: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,6 +106,8 @@ jobs:
         run: |
           current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')
           [[ "$current" == "$HEAD" ]] || exit 0
+          jq -n --arg t "$TASK" --arg c "$STATIC" '{($t): $c}' > static.json
+          bash .github/scripts/post_execution_checks.sh "$GITHUB_REPOSITORY" "$HEAD" "$URL" static.json static-checks
           if [[ "$STATIC_ONLY" == true ]]; then
             echo "header=task-static-recheck" >> "$GITHUB_OUTPUT"
             printf 'Static checks: **%s**. [Log](%s) · `%s`\n' "$STATIC" "$URL" "$HEAD" > report.md
@@ -129,16 +130,9 @@ jobs:
           number: ${{ inputs.pr_number || github.event.issue.number }}
           header: ${{ steps.result.outputs.header }}
           path: report.md
-
-  reviewers:
-    needs: report
-    if: needs.report.outputs.full_check == 'true'
-    permissions:
-      actions: read
-      contents: read
-      issues: write
-      pull-requests: write
-      checks: write
-    uses: ./.github/workflows/checks-passed.yml
-    with:
-      pr_number: ${{ format('{0}', inputs.pr_number || github.event.issue.number) }}
+      - name: Refresh automated checks on the PR
+        if: steps.result.outputs.header != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number || github.event.issue.number }}
+        run: gh workflow run checks-passed.yml --repo "$GITHUB_REPOSITORY" -f pr_number="$PR"
