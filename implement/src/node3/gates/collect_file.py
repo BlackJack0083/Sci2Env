@@ -7,6 +7,9 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+# "The file is not there", as Docker 26.1 says it, and as Docker 20.10 does (the docker.io of Debian 12).
+MISSING = ("could not find the file", "no such container:path")
+
 
 def copy_member(archive, output, limit):
     """Read contents only. Container filenames, links and modes are never applied."""
@@ -28,7 +31,7 @@ def collect(source, destination, limit):
                     status = proc.wait()
                     errors.seek(0)
                     message = errors.read(4096).decode(errors="replace")
-                    if status and "could not find the file" in message.lower():
+                    if status and any(text in message.lower() for text in MISSING):
                         return
                     raise ValueError(message or "empty docker cp response")
                 with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

@@ -1,7 +1,7 @@
 """node3 CLI.
 
   node3 precheck  <task_dir>                                          format check only (Chinese report; runs no code)
-  node3 implement <task_dir> [--sandbox auto|docker|host|dry-run]     Sci2Env Node 3: build, verify, write back
+  node3 implement <task_dir> [--sandbox auto|docker|host|dry-run|e2b] Sci2Env Node 3: build, verify, write back
   node3 run       <task_dir|task_spec.yaml> [--profile sci2env|tbsci] [--sandbox ...]   staging package only
   node3 compile   <task_dir|task_spec.yaml> [--profile ...]           stages 1-3 only
   node3 check     <package_dir> [--profile ...]                       G1 only, TB-Science output format
@@ -17,6 +17,7 @@ when SCI2ENV_MODEL and SCI2ENV_MODEL_URL are set (key: SCI2ENV_MODEL_KEY; see ag
 them node3 uses no model, and such a task ends as a ticket for the project team.
 
 Docker on another machine: ``--docker-ssh user@host [--remote-dir /abs/path]``.
+Docker in an E2B sandbox: ``--sandbox e2b`` (settings from the environment, see gates/e2b.py).
 Package index for image builds (site config, e.g. an internal mirror): ``--pip-index-url`` /
 ``--pip-trusted-host`` or NODE3_PIP_INDEX_URL / NODE3_PIP_TRUSTED_HOST.
 
@@ -31,6 +32,7 @@ import argparse
 import json
 import os
 import shlex
+import signal
 import sys
 from pathlib import Path
 
@@ -49,7 +51,8 @@ def _common(ap: argparse.ArgumentParser, sandbox: bool = True) -> None:
                     help=f"package profile (default: {DEFAULT_PROFILE}, or the profile recorded in the package)")
     ap.add_argument("-o", "--out", default="build", help="output root (default: build/)")
     if sandbox:
-        ap.add_argument("--sandbox", choices=["auto", "docker", "host", "dry-run"], default="auto")
+        ap.add_argument("--sandbox", choices=["auto", "docker", "host", "dry-run", "e2b"], default="auto",
+                        help="e2b: Docker inside an E2B sandbox (E2B_API_KEY, NODE3_E2B_TEMPLATE, ...)")
         ap.add_argument("--docker-ssh", default=os.environ.get("NODE3_DOCKER_SSH"),
                         help="run docker on this ssh host (user@host)")
         ap.add_argument("--remote-dir", default=os.environ.get("NODE3_REMOTE_DIR", "/tmp/node3-runs"),
@@ -83,6 +86,18 @@ def _config(args, profile: str, source: Path | None = None) -> RunConfig:
                      ssh_opts=ssh_opts, build_args=pip, run_env=pip, max_repairs=getattr(args, "max_repairs", 5),
                      reviewed_markdown=getattr(args, "reviewed_markdown", False),
                      backend=_backend(args, source) if source is not None else None)
+
+
+def _terminated(signum, frame) -> None:
+    raise SystemExit(128 + signum)
+
+
+def _exit_on_sigterm() -> None:
+    """A cancelled job must still give its sandbox back: SIGTERM leaves through the clean-up, like Ctrl-C."""
+    try:
+        signal.signal(signal.SIGTERM, _terminated)
+    except ValueError:  # not the main thread: whoever started node3 this way handles signals
+        pass
 
 
 def _package_profile(pkg: Path) -> str:
@@ -142,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("task_dir", type=Path)
     _common(p)
     args = ap.parse_args(argv)
+    if getattr(args, "sandbox", None) == "e2b":
+        _exit_on_sigterm()
 
     if args.cmd == "precheck":
         if not args.task_dir.is_dir():

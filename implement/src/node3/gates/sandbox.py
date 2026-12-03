@@ -6,8 +6,8 @@ Three modes (ARCHITECTURE §4):
   images; the agent container runs solve.sh (or nothing, for nop); whitelisted artifacts are
   ``docker cp``'d out; the agent container is destroyed; a fresh verifier container
   (``--network none``, resource limits) receives the artifacts at their original paths and
-  runs ``tests/test.sh``; ``/logs/verifier`` is copied back. The docker host can be local or
-  reached over ssh (package and work dirs are rsync'd).
+  runs ``tests/test.sh``; ``/logs/verifier`` is copied back. The docker host can be local,
+  reached over ssh (package and work dirs are rsync'd), or an E2B sandbox (gates/e2b.py).
 * ``host``    - no containers: two fake container roots under the work dir, scripts run
   with ``TASK_ROOT=<root>``; in the copies of scripts that do not use TASK_ROOT, absolute container
   paths are rewritten to the fake root. Trusted code only (reference solution + grader), no isolation.
@@ -46,6 +46,10 @@ MAX_ARTIFACT_BYTES = 1024**3
 TRANSIENT_BUILD = re.compile(
     r"(i/o timeout|TLS handshake timeout|connection reset|temporary failure in name resolution|"
     r"Read timed out|Connection timed out|503 Service Unavailable|502 Bad Gateway|EOF occurred)", re.I)
+
+
+class SandboxUnavailable(RuntimeError):
+    """There is nothing to run the package in: no Docker on the machine named, no sandbox to be had."""
 
 
 @dataclass
@@ -129,29 +133,77 @@ class LocalRunner:
             return CmdResult(124, out, time.time() - t0, timed_out=True)
 
 
-class SSHRunner:
+class RemoteRunner:
     """docker on another machine: paths under ``local_base`` map to ``remote_base``.
 
     Commands that may run longer than ``detach_after`` seconds are started with nohup on the
-    remote side and polled, so a dropped ssh session cannot kill a build half-way.
+    remote side and polled, so a dropped connection cannot kill a build half-way.
+
+    A subclass says how the other machine is reached: ``_call`` (one shell command there), ``push`` and
+    ``pull`` (a directory to there and back; what is at the destination is replaced).
     """
 
-    name = "ssh"
+    name = "remote"
 
-    def __init__(self, host: str, local_base: Path, remote_base: str, ssh_opts: list[str] | None = None,
-                 detach_after: float = 30.0):
-        self.host = host
+    def __init__(self, local_base: Path, remote_base: str, detach_after: float = 30.0):
         self.local_base = Path(local_base).resolve()
         self.remote_base = remote_base.rstrip("/")
-        self.ssh_opts = ssh_opts if ssh_opts is not None else [
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "ServerAliveInterval=15"]
         self.detach_after = detach_after
 
     def remote(self, p: Path) -> str:
         rel = Path(p).resolve().relative_to(self.local_base)
         return f"{self.remote_base}/{rel.as_posix()}"
 
-    def _ssh(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
+    def _call(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
+        raise NotImplementedError
+
+    def push(self, p: Path) -> None:
+        raise NotImplementedError
+
+    def pull(self, p: Path) -> None:
+        raise NotImplementedError
+
+    def exec_script(self, script: str, timeout: float, label: str) -> CmdResult:
+        if timeout <= self.detach_after:
+            return self._call("bash -s", timeout + 30, stdin=script)
+        job = shlex.quote(f"{self.remote_base}/.jobs/{uuid.uuid4().hex}")
+        r = self._call(f"mkdir -p {job} && cat > {job}/script.sh", 60, stdin=script)
+        if r.rc != 0:
+            return CmdResult(r.rc, "could not stage remote job: " + r.out, r.duration_s)
+        # The whole background part is cut off from the connection; otherwise the call returns only when the job ends.
+        start = (f"(cd {job} && nohup bash -c 'timeout {int(timeout)} bash script.sh > out 2>&1; echo $? > rc') "
+                 f"< /dev/null > /dev/null 2>&1 & echo $! > {job}/pid")
+        t0 = time.time()
+        r = self._call(start, 60)
+        # A hung connection does not mean the job failed to start: if it left a pid, go on and collect its result.
+        if r.rc != 0 and self._call(f"test -s {job}/pid", 60).rc != 0:
+            return CmdResult(r.rc, "could not start remote job: " + r.out, time.time() - t0)
+        delay = 2.0
+        while time.time() - t0 < timeout + 120:
+            time.sleep(delay)
+            delay = min(delay * 1.5, 15.0)
+            poll = self._call(f"cat {job}/rc 2>/dev/null || echo __RUNNING__", 60)
+            if poll.rc == 0 and "__RUNNING__" not in poll.out and poll.out.strip():
+                rc = int(poll.out.strip().splitlines()[-1])
+                out = self._call(f"cat {job}/out; rm -rf {job}", 120).out
+                return CmdResult(rc, out, time.time() - t0, timed_out=(rc == 124))
+        self._call(f"kill $(cat {job}/pid) 2>/dev/null", 60)
+        return CmdResult(124, "remote job did not finish in time", time.time() - t0, timed_out=True)
+
+
+class SSHRunner(RemoteRunner):
+    """The other machine is reached with ssh; directories travel with rsync."""
+
+    name = "ssh"
+
+    def __init__(self, host: str, local_base: Path, remote_base: str, ssh_opts: list[str] | None = None,
+                 detach_after: float = 30.0):
+        super().__init__(local_base, remote_base, detach_after)
+        self.host = host
+        self.ssh_opts = ssh_opts if ssh_opts is not None else [
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=25", "-o", "ServerAliveInterval=15"]
+
+    def _call(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
         t0 = time.time()
         try:
             cp = subprocess.run(["ssh", *self.ssh_opts, self.host, command], input=stdin, capture_output=True,
@@ -176,33 +228,6 @@ class SSHRunner:
         Path(p).mkdir(parents=True, exist_ok=True)
         self._rsync(f"{self.host}:{self.remote(p)}/", str(Path(p).resolve()) + "/")
 
-    def exec_script(self, script: str, timeout: float, label: str) -> CmdResult:
-        if timeout <= self.detach_after:
-            return self._ssh("bash -s", timeout + 30, stdin=script)
-        job = shlex.quote(f"{self.remote_base}/.jobs/{uuid.uuid4().hex}")
-        r = self._ssh(f"mkdir -p {job} && cat > {job}/script.sh", 60, stdin=script)
-        if r.rc != 0:
-            return CmdResult(r.rc, "could not stage remote job: " + r.out, r.duration_s)
-        # The whole background part is cut off from the connection; otherwise ssh returns only when the job ends.
-        start = (f"(cd {job} && nohup bash -c 'timeout {int(timeout)} bash script.sh > out 2>&1; echo $? > rc') "
-                 f"< /dev/null > /dev/null 2>&1 & echo $! > {job}/pid")
-        t0 = time.time()
-        r = self._ssh(start, 60)
-        # A hung connection does not mean the job failed to start: if it left a pid, go on and collect its result.
-        if r.rc != 0 and self._ssh(f"test -s {job}/pid", 60).rc != 0:
-            return CmdResult(r.rc, "could not start remote job: " + r.out, time.time() - t0)
-        delay = 2.0
-        while time.time() - t0 < timeout + 120:
-            time.sleep(delay)
-            delay = min(delay * 1.5, 15.0)
-            poll = self._ssh(f"cat {job}/rc 2>/dev/null || echo __RUNNING__", 60)
-            if poll.rc == 0 and "__RUNNING__" not in poll.out and poll.out.strip():
-                rc = int(poll.out.strip().splitlines()[-1])
-                out = self._ssh(f"cat {job}/out; rm -rf {job}", 120).out
-                return CmdResult(rc, out, time.time() - t0, timed_out=(rc == 124))
-        self._ssh(f"kill $(cat {job}/pid) 2>/dev/null", 60)
-        return CmdResult(124, "remote job did not finish in time", time.time() - t0, timed_out=True)
-
 
 # ------------------------------------------------------------------ executors
 class Executor:
@@ -224,6 +249,9 @@ class Executor:
 
     def run_verifier(self, label: str, artifacts: dict[str, Path | None]) -> VerifierRun:
         raise NotImplementedError
+
+    def close(self) -> None:
+        """Give back what the executor holds (a rented sandbox). Called once, when the gates are done."""
 
 
 def _limits(res: dict) -> list[str]:
@@ -263,6 +291,9 @@ class DockerExecutor(Executor):
             self.runner.push(helper)
             self.runner.push(self.pkg)
             self.staged = True
+
+    def close(self) -> None:
+        getattr(self.runner, "close", lambda: None)()
 
     def _script(self, lines: list[str]) -> str:
         return "set -u\n" + "\n".join(lines) + "\n"

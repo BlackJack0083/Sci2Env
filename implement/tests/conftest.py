@@ -40,6 +40,24 @@ def no_model_settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_sandbox_service(monkeypatch):
+    """No test reaches a sandbox service: whoever runs the tests may have its settings in the environment,
+    so asking for a sandbox finds none unless a test puts a stand-in there."""
+    from node3.gates import e2b
+    from node3.gates.sandbox import SandboxUnavailable
+
+    for name in ("E2B_API_KEY", "E2B_ACCESS_TOKEN", "NODE3_E2B_TEMPLATE", "NODE3_E2B_TIMEOUT", "NODE3_E2B_HEADERS"):
+        monkeypatch.delenv(name, raising=False)
+
+    def none_to_be_had(local_base, env=None, create=None):
+        raise SandboxUnavailable("no sandbox service in the tests")
+
+    monkeypatch.setattr(e2b, "open_sandbox", none_to_be_had)
+    # --sandbox e2b changes what SIGTERM does to the process; in a test that process is the test run itself
+    monkeypatch.setattr("node3.cli._exit_on_sigterm", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def simulated_docker(monkeypatch):
     """No test reaches a real Docker: ``sandbox="docker"`` is simulated on the host, and "auto" means host.
     Returns the real make_executor, for the tests about a machine without Docker."""

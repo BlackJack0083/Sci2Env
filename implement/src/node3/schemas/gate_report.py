@@ -94,6 +94,7 @@ class GateReport(StrictModel):
     task: str
     profile: str
     sandbox: str
+    docker_host: str = ""  # where the docker of a docker run was: local, ssh or e2b (empty: nothing ran in docker)
     ir_hash: str = ""
     package_hash: str = ""
     package_dir: str = ""
