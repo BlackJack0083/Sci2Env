@@ -58,9 +58,10 @@ jobs:
 
           if [ "$has_gpu" = "true" ] && [ "$has_label" = "false" ]; then
             echo "Adding label: $LABEL"
-            gh label view "$LABEL" --repo "$REPO" >/dev/null 2>&1 || \
+            if ! gh api --silent "repos/$REPO/labels/$LABEL" 2>/dev/null; then
               gh label create "$LABEL" --repo "$REPO" --color 5319e7 || \
-              gh label view "$LABEL" --repo "$REPO" >/dev/null
+                gh api --silent "repos/$REPO/labels/$LABEL"
+            fi
             gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
           elif [ "$has_gpu" = "false" ] && [ "$has_label" = "true" ]; then
             echo "Removing label: $LABEL (no task.toml in PR requests a GPU)"
