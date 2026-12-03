@@ -81,6 +81,13 @@ esac
             writes = (path / "writes").read_text()
             self.assertIn("--remove-label technical review ✅", writes)
             self.assertIn("--add-label waiting on author", writes)
+            # Proposal approval hands off an existing wait before any package reviewer is assigned.
+            state.update(slots=dict.fromkeys(state["slots"], ""), passed=[], reviewing=False,
+                         changes_requested=False, labels=["waiting on reviewer"])
+            snapshot()
+            self.assertEqual(run("Apply label changes"), {"current": "true"})
+            writes = (path / "writes").read_text()
+            self.assertEqual(writes.splitlines()[-1], "pr edit 1 --repo o/r --remove-label waiting on reviewer")
             pr["head"]["sha"] = "later"
             (path / "pr.json").write_text(json.dumps(pr))
             self.assertEqual(run("Apply label changes"), {})

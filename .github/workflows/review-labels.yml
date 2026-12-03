@@ -152,7 +152,8 @@ jobs:
           from pathlib import Path
           from pr_review import update_check
           state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "review-state.json").read_text())
-          update_check(os.environ["REPO"], state["head"], state["complete"], state["summary"])
+          if state["summary"]:
+              update_check(os.environ["REPO"], state["head"], state["complete"], state["summary"])
           PYTHON
 
       - name: Assign final reviewer

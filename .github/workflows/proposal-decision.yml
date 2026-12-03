@@ -10,6 +10,8 @@ permissions: {}
 
 jobs:
   decide:
+    outputs:
+      approved: ${{ steps.labels.outputs.approved }}
     if: >-
       github.event.issue.pull_request &&
       (startsWith(github.event.comment.body, '/approve ') ||
@@ -63,7 +65,8 @@ jobs:
           SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION }}
         run: python3 .github/scripts/proposal_review.py decision
 
-      - name: Sync verdict label and release review request
+      - name: Sync proposal labels and release review request
+        id: labels
         if: steps.pr.outputs.head != ''
         env:
           REVIEW_HEAD: ${{ steps.pr.outputs.head }}
@@ -85,3 +88,16 @@ jobs:
           REACTION: ${{ steps.decision.outputs.verdict == 'approved' && 'rocket' || 'eyes' }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions" -f content="$REACTION" > /dev/null
+
+  handoff:
+    needs: decide
+    if: needs.decide.outputs.approved == 'true'
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: write
+    uses: ./.github/workflows/review-labels.yml
+    with:
+      pr_number: ${{ format('{0}', github.event.issue.number) }}

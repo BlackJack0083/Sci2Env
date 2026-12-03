@@ -82,7 +82,7 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 
 ### 任务包写回与运行验证
 
-专家提交材料后，提案获批时记录裁决并更新标签。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
+提案和任务包共用两个等待标签。提案已送领域评审时显示 `waiting on reviewer`，模型要求返修或领域评审人提交 `/revise` 后显示 `waiting on author`。提案获批后保留 `proposal-approved ✅`，等待标签交给任务包评审；两名任务包评审人获邀后才再次显示 `waiting on reviewer`。上游表单可在初次提交时提供完整参考材料。实现阶段将环境或评分实现写回同一 PR，GitHub 发出 `pull_request.synchronize`，自动验证这一版。每次返修写回沿用相同入口。
 
 1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 和引用的仓库图片仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
 2. Docker 任务在一次性 CPU 或 GPU runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU runner 尚未配置时，报告提示缺少资源。TPU 和显式指定其他后端的任务单独标记。

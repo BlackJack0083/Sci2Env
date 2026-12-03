@@ -10,13 +10,11 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from pick_reviewer import candidates, least_loaded
-from proposal_review import REVIEWER_POOL, api, items, sync_proposal_request
+from proposal_review import REVIEWER_POOL, WAIT_LABELS, api, items, sync_proposal_request
 from slot_marker import SLOTS, cmd_set, find_markers, merge_slots
 
 APPROVED = {slot: f"{slot} review ✅" for slot in SLOTS}
-WAIT_AUTHOR = "waiting on author"
-WAIT_REVIEWER = "waiting on reviewer"
-LABELS = {*APPROVED.values(), WAIT_AUTHOR, WAIT_REVIEWER}
+LABELS = set(APPROVED.values()) | WAIT_LABELS
 CHECK = "scientific-pr-review"
 
 
@@ -135,6 +133,8 @@ def review_state(repo, number, branch, command="", expected_head=None):
         return {}
     proposal = sync_proposal_request(f"repos/{repo}", number, pr)
     current = {label["name"] for label in pr["labels"]} & LABELS
+    if proposal.get("state") != "approved":
+        current -= WAIT_LABELS  # Proposal review still owns the PR waiting labels.
     markers = find_markers(repo, number)
     slots = merge_slots(markers)
     author = pr["user"]["login"].lower()
@@ -146,12 +146,12 @@ def review_state(repo, number, branch, command="", expected_head=None):
     if not ready or not mechanical_checks_pass(repo, head, proposal["path"]):
         if not markers and not current:
             return {}
-        summary = "等待有效的提案批准、Ready 状态和本提交的任务包验证。"
+        summary = "等待有效的提案批准、Ready 状态和本提交的任务包验证。" if markers or current - WAIT_LABELS else ""
     elif not markers:
         if command:
             raise ValueError("Reviewers have not yet been assigned")
         summary = "等待为本提交分派领域和技术评审人。"
-        current = set()  # No package slots yet; leave existing labels alone.
+        current &= WAIT_LABELS  # Retire the proposal wait before first package assignment.
     else:
         reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), head)
         previous = slots.copy()

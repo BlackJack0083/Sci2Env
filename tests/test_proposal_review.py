@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import yaml
 
 import proposal_review
+import pr_review
 from proposal_review import (HUMAN_REVIEW_GRADES, assignment_comment, close_declined, main, post,
                              prepare, proposal_materials, reconcile, record_decision, records, review_report)
 from rubric_review import assess, proposal_text, read_documents, review_model
@@ -34,7 +35,7 @@ class ProposalEventsTest(unittest.TestCase):
         self.draft = False
         self.pr_state = "open"
         self.labels = {"science"}
-        self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌"}
+        self.repo_labels = {"proposal-approved ✅", "proposal-declined ❌", "waiting on author", "waiting on reviewer"}
         self.clock = 0
         self.private = True
         config = {"SCI2ENV_REVIEWERS_BY_FIELD": '{"astronomy":["author","scientist"],"物理":["other"]}',
@@ -251,13 +252,63 @@ gh() {
             self.assertEqual(output.read_text().count("verdict=revision-requested"), 1)
             self.assertFalse(self.requests)
 
+    def package_state(self, markers=()):
+        with patch("pr_review.api", side_effect=self.api), patch("pr_review.find_markers", return_value=markers), patch(
+                "pr_review.mechanical_checks_pass", return_value=True), patch("pr_review.items", return_value=[]):
+            return pr_review.review_state("example/science", 1, "main")
+
+    def test_shared_waiting_labels_across_review_rounds(self):
+        self.event("opened")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "waiting on reviewer"})
+        self.assertFalse(self.package_state())
+        self.event("created", "scientist", command=f"/revise {self.head}\nClarify units.")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "waiting on author"})
+        self.assertFalse(self.package_state())
+        self.head = "c" * 40
+        self.sync()
+        self.assertEqual(self.labels, {"science"})
+        self.event("synchronize")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "waiting on reviewer"})
+        self.event("created", "scientist", command=f"/approve {self.head}\nReady.")
+        repo = "repos/example/science"
+        event = {"repository": {"default_branch": "main"}, "comment": {"id": self.clock}}
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / "out"
+            reconcile(event, repo, 1, self.head, output)
+            self.assertEqual(output.read_text(), "approved=true\n")
+        state = self.package_state()
+        self.assertEqual(state["labels"], ["waiting on reviewer"])
+        self.assertFalse(state["reviewing"])
+        self.labels.discard("waiting on reviewer")
+        self.labels.add("waiting on author")  # Later, a package reviewer requests changes.
+        self.sync()
+        self.assertEqual(self.labels, {"science", "proposal-approved ✅", "waiting on author"})
+
+    def test_model_return_and_unrelated_pr(self):
+        self.labels.add("waiting on reviewer")
+        self.sync()
+        self.assertIn("waiting on reviewer", self.labels)
+        self.model.return_value = {"decision": "Reject", "review": "Clarify units."}
+        self.event("opened")
+        self.sync()
+        self.assertEqual(self.labels, {"science", "waiting on author"})
+        self.assertFalse(self.package_state())
+
     def test_sidebar_shows_only_current_human_verdict(self):
         self.event("opened")
         self.sync()
-        self.assertEqual(self.labels, {"science"})
+        self.assertEqual(self.labels, {"science", "waiting on reviewer"})
         self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
         self.sync()
         self.sync()
+        # After approval the caller hands the shared labels to review-labels.
+        state = self.package_state()
+        self.assertFalse(state["reviewing"])
+        self.assertEqual(state["labels"], ["waiting on reviewer"])
+        self.labels.difference_update(state["labels"])
         self.assertEqual(self.labels, {"science", "proposal-approved ✅"})
         old_head = self.head
         self.head = "c" * 40
@@ -280,7 +331,7 @@ gh() {
         self.event("created", "scientist", command=f"/revise {self.head}\nPlease clarify.")
         self.labels.update(self.repo_labels)
         self.sync()
-        self.assertEqual(self.labels, {"science"})
+        self.assertEqual(self.labels, {"science", "waiting on author"})
 
     def test_first_approval_creates_repository_label(self):
         self.repo_labels.clear()

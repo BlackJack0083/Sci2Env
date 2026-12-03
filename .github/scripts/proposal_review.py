@@ -26,6 +26,9 @@ TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
 REVIEWER_POOL = yaml.safe_load((Path(__file__).resolve().parents[1] / "reviewer-pool.yml").read_text())
 MARKER = "<!-- sci2env-proposal "
 VERDICTS = {"/approve": "approved", "/revise": "revision-requested", "/decline": "declined"}
+WAIT_AUTHOR = "waiting on author"
+WAIT_REVIEWER = "waiting on reviewer"
+WAIT_LABELS = {WAIT_AUTHOR, WAIT_REVIEWER}
 HUMAN_REVIEW_GRADES = {"Strong Accept", "Accept", "Uncertain"}
 VERDICT_LABELS = {"approved": "proposal-approved ✅", "declined": "proposal-declined ❌"}
 
@@ -414,12 +417,23 @@ def reconcile_requests(repo, number, pr):
             api(f"{repo}/issues/comments/{comment['id']}", "-X", "PATCH",
                 "-f", f"body={MARKER}{json.dumps(metadata)} -->\n{body}")
     missing = wanted if wanted and wanted not in requested else None
-    return versioned_verdict(repo, latest or {}, pr["head"]["sha"]), missing
+    verdict = versioned_verdict(repo, latest or {}, pr["head"]["sha"])
+    # None leaves the waiting labels to their owner (another PR type or package review).
+    waiting = "" if latest else None
+    if pending:
+        waiting = WAIT_REVIEWER
+    elif verdict.get("state") == "approved":
+        waiting = None
+    elif verdict.get("state") == "revision-requested":
+        waiting = WAIT_AUTHOR
+    elif latest and latest["state"] == "model-revision-requested" and same_materials(repo, latest, pr["head"]["sha"], latest["path"]):
+        waiting = WAIT_AUTHOR
+    return verdict, missing, waiting
 
 
 def sync_proposal_request(repo, number, pr):
     """Reconcile proposal requests when called by the package review workflow."""
-    verdict, missing = reconcile_requests(repo, number, pr)
+    verdict, missing, _ = reconcile_requests(repo, number, pr)
     if missing:
         api(f"{repo}/pulls/{number}/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={missing}")
     return verdict
@@ -439,27 +453,34 @@ def current_verdict(repo, number, head):
     return versioned_verdict(repo, latest, head)
 
 
-def reconcile(event, repo, number, head):
+def reconcile(event, repo, number, head, outputs=None):
     """Reflect the last human verdict for this revision in the PR sidebar."""
     pr = api(f"{repo}/pulls/{number}")
     if (pr["state"] != "open" or pr["head"]["sha"] != head
             or pr["base"]["ref"] != event["repository"]["default_branch"]):
         return
-    latest, missing = reconcile_requests(repo, number, pr)
+    latest, missing, waiting = reconcile_requests(repo, number, pr)
     issue = f"{repo}/issues/{number}"
-    current = {label["name"] for label in pr["labels"]} & set(VERDICT_LABELS.values())
-    # A registration starts a new round. Keep the old decision in the timeline,
-    # but remove its label even if the new model review hasn't finished.
-    wanted = VERDICT_LABELS.get(latest.get("state"))
-    for name in current - {wanted}:
+    managed = set(VERDICT_LABELS.values())
+    if waiting is not None:
+        managed.update(WAIT_LABELS)
+    current = {label["name"] for label in pr["labels"]} & managed
+    verdict_label = VERDICT_LABELS.get(latest.get("state"))
+    wanted = {name for name in (verdict_label, waiting) if name}
+    for name in current - wanted:
         api(f"{issue}/labels/{quote(name, safe='')}", "-X", "DELETE")
-    if wanted and wanted not in current:
-        if not any(label["name"] == wanted for label in items(f"{repo}/labels")):
-            # Two different PRs may need the same repository label for the first time.
-            color = "1a7f37" if latest["state"] == "approved" else "cf222e"
-            subprocess.run(["gh", "label", "create", wanted, "--repo", repo.removeprefix("repos/"),
-                            "--color", color, "--force"], check=True)
-        api(f"{issue}/labels", "-F", f"labels[]={wanted}")
+    if wanted - current:
+        known = {label["name"] for label in items(f"{repo}/labels")}
+        for name in sorted(wanted - current):
+            if name not in known:
+                color = {"approved": "1a7f37", "declined": "cf222e"}.get(latest.get("state"), "dbab09")
+                subprocess.run(["gh", "label", "create", name, "--repo", repo.removeprefix("repos/"),
+                                "--color", color, "--force"], check=True)
+            api(f"{issue}/labels", "-F", f"labels[]={name}")
+    if (outputs and event.get("comment") and latest.get("state") == "approved"
+            and latest.get("source_comment") == event["comment"]["id"]):
+        with open(outputs, "a") as stream:
+            print("approved=true", file=stream)
     return missing
 
 
@@ -532,7 +553,7 @@ def main():
     elif step == "close":
         close_declined(event, repo, number, head)
     elif step in {"reconcile", "labels"}:
-        reviewer = reconcile(event, repo, number, head)
+        reviewer = reconcile(event, repo, number, head, os.environ.get("GITHUB_OUTPUT") if step == "labels" else None)
         if reviewer and step == "labels":
             api(f"{repo}/pulls/{number}/requested_reviewers", "-X", "POST", "-f", f"reviewers[]={reviewer}")
         elif reviewer:
