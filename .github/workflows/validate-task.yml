@@ -4,6 +4,15 @@ name: Validate Task
 # /check dispatches only the static rules. Both pin one PR revision and execute
 # the same read-only jobs used on an automatic implementation write-back.
 on:
+  workflow_call:
+    inputs:
+      pr_number:
+        type: number
+        required: true
+      head:
+        description: Commit published by the implementation workflow
+        type: string
+        required: true
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -22,6 +31,7 @@ permissions: {}
 jobs:
   check-trigger:
     if: >-
+      (inputs.head != '' && github.ref_name == github.event.repository.default_branch) ||
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
       (github.event.issue.pull_request && github.event.comment.body == '/validate')
     runs-on: ubuntu-latest
@@ -42,16 +52,22 @@ jobs:
         env:
           PR: ${{ inputs.pr_number || github.event.issue.number }}
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ inputs.head }}
           BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq '.permission')
-          [[ "$role" == admin || "$role" == maintain || "$role" == write ]] || exit 0
+          if [[ -z "$EXPECTED_HEAD" ]]; then
+            role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq '.permission')
+            [[ "$role" == admin || "$role" == maintain || "$role" == write ]] || exit 0
+          fi
           uv sync --locked --python 3.12
           export PYTHONPATH=.github/scripts
           .venv/bin/python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import os
           from validation_route import approved_implementation
           package = approved_implementation("repos/" + os.environ["GITHUB_REPOSITORY"], os.environ["PR"], os.environ["BRANCH"])
+          expected = os.environ.get("EXPECTED_HEAD")
+          if expected and (not package or package["head"] != expected):
+              raise SystemExit("写回版本已过期或提案批准已变化，不能验证其他提交。")
           for name, value in (package or {}).items():
               print(f"{name}={value}")
           PYTHON

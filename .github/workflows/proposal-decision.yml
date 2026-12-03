@@ -12,6 +12,7 @@ jobs:
   decide:
     outputs:
       approved: ${{ steps.labels.outputs.approved }}
+      head: ${{ steps.pr.outputs.head }}
     # 旧送审通知中的短命令在原轮次仍可使用。新轮次收到短命令时提示评审人复制完整命令。
     if: >-
       github.event.issue.pull_request &&
@@ -107,3 +108,18 @@ jobs:
     uses: ./.github/workflows/review-labels.yml
     with:
       pr_number: ${{ format('{0}', github.event.issue.number) }}
+
+  implement:
+    needs: decide
+    if: needs.decide.outputs.approved == 'true'
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: write
+    uses: ./.github/workflows/proposal-implement.yml
+    with:
+      pr_number: ${{ github.event.issue.number }}
+      head: ${{ needs.decide.outputs.head }}
+    secrets:
+      SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}

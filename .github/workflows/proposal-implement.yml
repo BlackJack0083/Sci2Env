@@ -1,0 +1,198 @@
+name: Proposal implementation
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        type: number
+        required: true
+      head:
+        type: string
+        required: true
+    secrets:
+      SCI2ENV_MODEL_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number to implement
+        type: number
+        required: true
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (inputs.pr_number || (github.event.issue.pull_request && github.event.comment.body == '/proposal-implement'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.input.outputs.pr }}
+      head: ${{ steps.input.outputs.head }}
+      task: ${{ steps.input.outputs.task }}
+      decision: ${{ steps.input.outputs.decision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Resolve approved proposal
+        id: input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number || github.event.issue.number }}
+          EXPECTED_HEAD: ${{ inputs.head }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # 批准作业已鉴别评审人。手动重试则核对操作者的仓库权限。
+          if [[ -z "$EXPECTED_HEAD" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission |
+              grep -Ex 'admin|maintain|write' >/dev/null || { echo "::error::需要仓库写权限"; exit 1; }
+          fi
+          uv run --locked --python 3.12 python .github/scripts/proposal_implement.py resolve
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          if [[ ! -f implement/pyproject.toml ]]; then
+            echo "::error::默认分支尚无 implement/ CLI；合入 #4 后可在此 PR 评论 /proposal-implement 重试。"
+            exit 1
+          fi
+
+  generate:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
+    env:
+      TASK: ${{ needs.resolve.outputs.task }}
+    steps:
+      # CLI 来自触发本次实现的默认分支提交，专家材料按已锁定的 PR 提交单独检出。
+      - uses: actions/checkout@v4
+        with:
+          path: platform
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.head }}
+          path: input
+          sparse-checkout: /${{ needs.resolve.outputs.task }}/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+          allow-unsafe-pr-checkout: true
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Prepare trusted CLI and model configuration
+        id: config
+        working-directory: platform
+        env:
+          SCI2ENV_MODEL: ${{ vars.SCI2ENV_MODEL }}
+          SCI2ENV_MODEL_URL: ${{ vars.SCI2ENV_MODEL_URL }}
+        run: |
+          # 在读取提案或提供模型凭据前检查 Git 文件模式，包括符号链接和子模块。
+          git -C ../input ls-tree -r --format='%(objectmode)' HEAD -- "$TASK" > "$RUNNER_TEMP/task-modes"
+          if [[ ! -s "$RUNNER_TEMP/task-modes" ]] || grep -qvxE '100644|100755' "$RUNNER_TEMP/task-modes"; then
+            echo "::error::实现输入需要普通 Git 文件"; exit 1
+          fi
+          test -f "../input/$TASK/instruction.md"
+          uv sync --locked --python 3.12
+          PYTHONPATH=ci_checks .venv/bin/python - <<'PY' >> "$GITHUB_OUTPUT"
+          from rubric_review import review_model
+          config = review_model()
+          print("model=" + config["model"])
+          print("url=" + config["endpoint"])
+          print("revision=" + config["model_revision"])
+          PY
+          if [[ -f implement/uv.lock ]]; then
+            uv sync --locked --project implement --python 3.12
+          else
+            uv sync --project implement --python 3.12
+          fi
+      - name: Implement and verify in Docker
+        working-directory: platform
+        env:
+          SCI2ENV_MODEL: ${{ steps.config.outputs.model }}
+          SCI2ENV_MODEL_URL: ${{ steps.config.outputs.url }}
+          SCI2ENV_MODEL_REVISION: ${{ vars.SCI2ENV_MODEL_REVISION || steps.config.outputs.revision }}
+          SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
+        run: |
+          implement/.venv/bin/node3 implement "$GITHUB_WORKSPACE/input/$TASK" \
+            --profile sci2env --sandbox docker --out "$RUNNER_TEMP/node3"
+      - name: Collect implementation result
+        if: "!cancelled() && steps.config.outcome == 'success'"
+        run: |
+          report="$RUNNER_TEMP/node3/runs/$(basename "$TASK")/run.json"
+          test -f "$report"
+          mkdir -p "$RUNNER_TEMP/result"
+          # 只传递门禁、写回清单和待办，CLI 的命令行记录留在生成机上。
+          jq '{task,profile,sandbox,verdict,gates:[.gates[]|{gate,status,mode}],stages:[.stages[]|{stage,status}],written_back,tickets:[.tickets[]|{audience,title,question}]}' \
+            "$report" > "$RUNNER_TEMP/result/run.json"
+          jq -r '.verdict, (.tickets[] | [.audience,.title,.question] | join(" · "))' "$RUNNER_TEMP/result/run.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare verified write-back
+        run: |
+          cd input
+          git add -A -- "$TASK"
+          git diff --cached --binary --no-ext-diff --no-textconv --no-renames HEAD -- "$TASK" > "$RUNNER_TEMP/result/runtime.patch"
+      - uses: actions/upload-artifact@v4
+        id: bundle
+        if: "!cancelled() && steps.config.outcome == 'success'"
+        with:
+          name: implementation-${{ needs.resolve.outputs.pr }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 7
+          if-no-files-found: warn
+
+  publish:
+    needs: [resolve, generate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: scientific-pr-review-${{ needs.resolve.outputs.pr }}
+      queue: max
+    outputs:
+      head: ${{ steps.commit.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.generate.outputs.bundle }}
+          path: ${{ runner.temp }}/candidate
+          merge-multiple: true
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Commit verified files to the approved PR branch
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+          TASK: ${{ needs.resolve.outputs.task }}
+          DECISION: ${{ needs.resolve.outputs.decision }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh auth setup-git
+          uv run --locked --python 3.12 python .github/scripts/proposal_implement.py publish "$RUNNER_TEMP/candidate"
+
+  validate:
+    needs: [resolve, publish]
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+      actions: write
+    uses: ./.github/workflows/validate-task.yml
+    with:
+      pr_number: ${{ fromJSON(needs.resolve.outputs.pr) }}
+      head: ${{ needs.publish.outputs.head }}
