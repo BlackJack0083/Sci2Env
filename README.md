@@ -91,9 +91,9 @@ PR 自动化的 Python 脚本位于 [`.github/scripts/`](.github/scripts)，由[
 1. [包检查工作流](.github/workflows/check-pr.yml) 先定位任务目录，再核对本次推送前后的提交。只有写回前已有有效批准、本次修改涉及任务运行文件，并且送审 Markdown 和引用的仓库图片仍与批准版本一致，才检查必需文件并执行十项静态规则，随后进入运行验证。写回可以涉及 `task.toml` 或 `environment/`、`tests/`、`solution/`、`data/`、`tools/` 中的运行文件。没有写回时停留在已批准状态。
 2. Docker 任务在一次性 CPU 或 GPU runner 上进行题面文本查重、构建 solver 和 verifier 镜像，并用 Harbor 0.27.0 跑两次。Oracle 执行参考脚本，应取得标量 `reward=1`；Nop 不做操作，应取得 `reward=0`。读取每个 trial 的 `result.json`，执行异常或缺少 reward 都会失败。两个基线的端点要求允许将来普通模型试跑获得中间分。GPU runner 尚未配置时，报告提示缺少资源。TPU 和显式指定其他后端的任务单独标记。
 3. [报告工作流](.github/workflows/validate-task-report.yml) 获取 GitHub 记录的步骤结果，核对 PR 当前提交，更新原 PR 中的验证报告和受检提交的 Check。需要用默认分支的最新规则复检时，维护者在 PR 评论 `/check`（仅静态检查）或 `/validate`（完整验证）。
-4. 人工批准后，[Proposal implementation](.github/workflows/proposal-implement.yml) 在独立作业里运行默认分支的 `implement/` CLI，以裁决时的 PR head 为输入。生成步骤读取 Actions Variables `SCI2ENV_MODEL`、`SCI2ENV_MODEL_URL`、可选的 `SCI2ENV_MODEL_REVISION` 及 Secret `SCI2ENV_MODEL_KEY`。本仓库的 PR 工作分支支持自动写回；fork 作者可自行提交生成的实现。
+4. 人工批准后，[Proposal implementation](.github/workflows/proposal-implement.yml) 在独立作业里复用平台的 Python 环境，直接运行默认分支的 [实现模块](implement/README.md)，以裁决时的 PR head 为输入。生成步骤读取 Actions Variables `SCI2ENV_MODEL`、`SCI2ENV_MODEL_URL`、可选的 `SCI2ENV_MODEL_REVISION` 及 Secret `SCI2ENV_MODEL_KEY`。本仓库的 PR 工作分支支持自动写回；fork 作者可自行提交生成的实现。
 5. 只有 Docker 的七项门禁和工作副本写入通过，才会将核对过的任务文件以新提交写回。并发推送使旧结果失效；相同产物不产生空提交。随后显式调用现有验证并传入写回 SHA。查看实现运行的 Summary 和 artifact 可定位缺失材料或工程故障。
-6. 维护者可在原 PR 单独评论 `/proposal-implement`，或在默认分支运行 **Proposal implementation → Run workflow** 并填写 PR 号。CLI 尚未合入默认分支时会报告缺少依赖，合入后可用上述入口重试。
+6. 维护者可在原 PR 单独评论 `/proposal-implement`，或在默认分支运行 **Proposal implementation → Run workflow** 并填写 PR 号。
 
 专家的参考解法是提案材料。hint 的来源、内容以及是否用于模型试跑仍待讨论。
 
