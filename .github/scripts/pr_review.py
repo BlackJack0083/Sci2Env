@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -76,26 +77,9 @@ def verdict(slots, reviews):
     if parallel and states["final"].get("state") == "APPROVED":
         if review_time(states["final"]) > max(review_time(states[s]) for s in SLOTS[:2]):
             passed.add("final")
-    labels = {APPROVED[s] for s in passed}
     active = SLOTS if parallel else SLOTS[:2]
-    if any(states[s].get("state") == "CHANGES_REQUESTED" for s in active):
-        labels.add(WAIT_AUTHOR)
-    elif "final" not in passed:
-        labels.add(WAIT_REVIEWER)
-    return passed, labels
-
-
-def update_labels(repo, number, current, wanted):
-    issue = f"repos/{repo}/issues/{number}"
-    for label in sorted((current & LABELS) - wanted):
-        subprocess.run(["gh", "api", "-X", "DELETE", f"{issue}/labels/{quote(label, safe='')}"], check=True)
-    missing = wanted - current
-    if missing:
-        known = {i["name"] for i in items(f"repos/{repo}/labels")}
-        for label in sorted(missing - known):
-            subprocess.run(["gh", "label", "create", label, "--repo", repo, "--force", "--color",
-                            "1a7f37" if label in APPROVED.values() else "dbab09"], check=True)
-        api(f"{issue}/labels", *[a for label in sorted(missing) for a in ("-f", f"labels[]={label}")])
+    changes_requested = any(states[s].get("state") == "CHANGES_REQUESTED" for s in active)
+    return passed, changes_requested
 
 
 def update_check(repo, head, complete, summary):
@@ -142,78 +126,76 @@ def reassign(command, slots, field, author, repo, reviews, parallel):
         slots[slot] = replacement
 
 
-def reconcile(repo, number, branch, command=""):
+def review_state(repo, number, branch, command="", expected_head=None):
+    """Calculate the labels, outstanding requests and acceptance check for this revision."""
     endpoint = f"repos/{repo}/pulls/{number}"
     pr = api(endpoint)
-    if pr["state"] != "open" or pr["base"]["ref"] != branch:
-        return
-    # A submitted native review may clear the proposal invitation while its
-    # /approve, /revise or /decline is still outstanding. On hand-off this
-    # also retires any proposal invitation before requesting the package slots.
-    proposal = sync_proposal_request(f"repos/{repo}", number, pr)
     head = pr["head"]["sha"]
-    labels = {label["name"] for label in pr["labels"]}
+    if pr["state"] != "open" or pr["base"]["ref"] != branch or (expected_head and head != expected_head):
+        return {}
+    proposal = sync_proposal_request(f"repos/{repo}", number, pr)
+    current = {label["name"] for label in pr["labels"]} & LABELS
     markers = find_markers(repo, number)
-    active = proposal.get("state") == "approved" and not pr["draft"]
-    if not active or not mechanical_checks_pass(repo, head, proposal["path"]):
-        if markers or labels & LABELS:
-            update_labels(repo, number, labels, set())
-            update_check(repo, head, False, "等待有效的提案批准、Ready 状态和本提交的任务包验证。")
-        return
-
     slots = merge_slots(markers)
-    previous = slots.copy()
-    field = proposal["path"].split("/")[2]
     author = pr["user"]["login"].lower()
-    reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), head)
-    if command:
-        if not markers:
-            raise ValueError("Reviewers have not yet been assigned")
-        reassign(command, slots, field, author, repo, reviews, len(verdict(slots, reviews)[0] & set(SLOTS[:2])) == 2)
-    if not markers:
-        update_check(repo, head, False, "等待为本提交分派领域和技术评审人。")
-        return
-    if not slots["final"] and verdict(slots, reviews)[0] >= set(SLOTS[:2]):
-        pool = candidates(REVIEWER_POOL, "final", field, [author, *slots.values()])
-        slots["final"] = least_loaded(repo, pool)
-    pr = api(endpoint)
-    if pr["head"]["sha"] != head or pr["draft"]:
-        return
-    passed, wanted = verdict(slots, reviews)
-    summary = " · ".join(f"{s}: {slots[s] or '待配置'} {'✅' if s in passed else ''}".strip() for s in SLOTS)
-    if "final" not in passed:
-        update_check(repo, head, False, summary)
-    if slots != previous:
-        cmd_set(SimpleNamespace(repo=repo, pr=number, **slots))
-    requested = {r["login"].lower() for r in pr["requested_reviewers"]}
-    removed = (set(previous.values()) - set(slots.values())) & requested
-    if removed:
-        api(f"{endpoint}/requested_reviewers", "-X", "DELETE",
-            *[v for login in sorted(removed) for v in ("-f", f"reviewers[]={login}")])
+    reviewing = False
+    changes_requested = False
+    passed = set()
     pending = []
-    for slot in SLOTS:
-        if slot == "final" and not all(s in passed for s in SLOTS[:2]):
-            continue
-        login = slots[slot]
-        if (login and slot not in passed and login not in requested
-                and reviews.get(login, {}).get("state") != "CHANGES_REQUESTED"):
-            pending.extend(["-f", f"reviewers[]={login}"])
-    if pending:
-        api(f"{endpoint}/requested_reviewers", *pending)
-    update_labels(repo, number, labels, wanted)
-    if "final" in passed:
-        update_check(repo, head, True, summary)
+    ready = proposal.get("state") == "approved" and not pr["draft"]
+    if not ready or not mechanical_checks_pass(repo, head, proposal["path"]):
+        if not markers and not current:
+            return {}
+        summary = "等待有效的提案批准、Ready 状态和本提交的任务包验证。"
+    elif not markers:
+        if command:
+            raise ValueError("Reviewers have not yet been assigned")
+        summary = "等待为本提交分派领域和技术评审人。"
+        current = set()  # No package slots yet; leave existing labels alone.
+    else:
+        reviews = package_reviews(items(f"repos/{repo}/issues/{number}/timeline"), head)
+        previous = slots.copy()
+        if command:
+            parallel = verdict(slots, reviews)[0] >= set(SLOTS[:2])
+            reassign(command, slots, proposal["path"].split("/")[2], author, repo, reviews, parallel)
+
+        # Reading a long timeline or selecting a replacement can span a push.
+        latest = api(endpoint)
+        if latest["state"] != "open" or latest["draft"] or latest["head"]["sha"] != head or latest["base"]["ref"] != branch:
+            return {}
+        requested = {r["login"].lower() for r in latest["requested_reviewers"]}
+        if slots != previous:
+            removed = (set(previous.values()) - set(slots.values())) & requested
+            if removed:
+                api(f"{endpoint}/requested_reviewers", "-X", "DELETE",
+                    *[v for login in sorted(removed) for v in ("-f", f"reviewers[]={login}")])
+            cmd_set(SimpleNamespace(repo=repo, pr=number, **slots))
+        reviewing = True
+        passed, changes_requested = verdict(slots, reviews)
+        parallel = passed >= set(SLOTS[:2])
+        for slot in SLOTS if parallel else SLOTS[:2]:
+            login = slots[slot]
+            if (login and slot not in passed and login not in requested
+                    and reviews.get(login, {}).get("state") != "CHANGES_REQUESTED"):
+                pending.append(login)
+        summary = " · ".join(f"{s}: {slots[s] or '待配置'} {'✅' if s in passed else ''}".strip() for s in SLOTS)
+    return {"head": head, "draft": pr["draft"], "author": author, "slots": slots,
+            "labels": sorted(current), "passed": sorted(passed), "reviewing": reviewing,
+            "changes_requested": changes_requested, "pending": pending,
+            "complete": "final" in passed, "summary": summary}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr", type=int)
+    parser.add_argument("--head", help="Only return state for this revision")
+    parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    repo = os.environ["GITHUB_REPOSITORY"]
     body = os.environ.get("REASSIGN", "").strip()
+    authorized = True
     if body:
-        if body.split()[0] != "/reassign":
-            raise SystemExit(0)
-        access = api(f"repos/{os.environ['GITHUB_REPOSITORY']}/collaborators/{os.environ['ACTOR']}/permission")
-        if access["permission"] not in {"admin", "maintain", "write"}:
-            raise SystemExit(0)
-    reconcile(os.environ["GITHUB_REPOSITORY"], args.pr, os.environ["DEFAULT_BRANCH"], body)
+        access = api(f"repos/{repo}/collaborators/{os.environ['ACTOR']}/permission")
+        authorized = body.split()[0] == "/reassign" and access["permission"] in {"admin", "maintain", "write"}
+    state = review_state(repo, args.pr, os.environ["DEFAULT_BRANCH"], body, args.head) if authorized else {}
+    args.output.write_text(json.dumps(state, ensure_ascii=False))

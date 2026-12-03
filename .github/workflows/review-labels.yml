@@ -7,6 +7,10 @@ on:
       pr_number:
         type: string
         required: true
+      reassign_command:
+        description: Slot replacement requested by reassign-reviewer.yml
+        type: string
+        default: ''
   workflow_run:
     workflows: ["Review Labels Trigger"]
     types: [completed]
@@ -51,6 +55,11 @@ jobs:
       pull-requests: write
       issues: write
       checks: write
+    env:
+      PR: ${{ needs.resolve.outputs.number }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,9 +70,105 @@ jobs:
         run: |
           uv sync --locked --python 3.12 --project .
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      - name: Sync review labels and request outstanding reviews
+      - name: Read native review decisions
+        id: reviews
         env:
-          PR: ${{ needs.resolve.outputs.number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/pr_review.py "$PR"
+          ACTOR: ${{ github.event.comment.user.login }}
+          REASSIGN: ${{ inputs.reassign_command }}
+        run: |
+          state="$RUNNER_TEMP/review-state.json"
+          python3 .github/scripts/pr_review.py "$PR" --output "$state"
+          jq -r 'select(.head) | "head=" + .head, "final=" + .slots.final, "approved=" + (.passed | tojson)' "$state" >> "$GITHUB_OUTPUT"
+
+      # As in TBS, only a double approval opens an empty final slot. Record the
+      # choice before inviting so a rerun can recover a failed GitHub request.
+      - name: Select final reviewer
+        if: >-
+          steps.reviews.outputs.head != '' && steps.reviews.outputs.final == '' &&
+          contains(fromJSON(steps.reviews.outputs.approved || '[]'), 'domain') &&
+          contains(fromJSON(steps.reviews.outputs.approved || '[]'), 'technical')
+        env:
+          HEAD_SHA: ${{ steps.reviews.outputs.head }}
+        run: |
+          state="$RUNNER_TEMP/review-state.json"
+          author=$(jq -r .author "$state")
+          domain=$(jq -r .slots.domain "$state")
+          technical=$(jq -r .slots.technical "$state")
+          reviewer=$(python3 .github/scripts/pick_reviewer.py \
+            --config .github/reviewer-pool.yml --repo "$REPO" --role final \
+            --exclude "$author" --exclude "$domain" --exclude "$technical")
+          if [[ "$reviewer" == EMPTY ]]; then
+            echo "::warning::No eligible final reviewer"
+            exit 0
+          fi
+          python3 .github/scripts/pr_review.py "$PR" --head "$HEAD_SHA" --output "$state"
+          jq -e --arg d "$domain" --arg t "$technical" \
+            '.slots.final == "" and .slots.domain == $d and .slots.technical == $t
+             and (.passed | index("domain") != null and index("technical") != null)' "$state" >/dev/null || exit 0
+          python3 .github/scripts/slot_marker.py set --repo "$REPO" --pr "$PR" --final "$reviewer"
+          python3 .github/scripts/pr_review.py "$PR" --head "$HEAD_SHA" --output "$state"
+
+      - name: Apply label changes
+        id: labels
+        if: steps.reviews.outputs.head != ''
+        run: |
+          state="$RUNNER_TEMP/review-state.json"
+          jq -e '.head' "$state" >/dev/null || exit 0
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          jq -e --slurpfile s "$state" --arg base "$DEFAULT_BRANCH" \
+            '.state == "open" and .base.ref == $base and .head.sha == $s[0].head and .draft == $s[0].draft' <<< "$pr" >/dev/null || exit 0
+          # The three slot labels follow their assigned reviewers. Request changes
+          # hands the PR to the author; final approval clears both waiting labels.
+          delta=$(jq '
+            ([.passed[] | . + " review ✅"] +
+              (if .changes_requested then ["waiting on author"]
+               elif .reviewing and (.complete | not) then ["waiting on reviewer"]
+               else [] end)) as $wanted |
+            {add: ($wanted - .labels), remove: (.labels - $wanted)}' "$state")
+          changes=()
+          while IFS= read -r label; do
+            changes+=(--remove-label "$label")
+          done < <(jq -r '.remove[]' <<< "$delta")
+          if jq -e '.add | length > 0' <<< "$delta" >/dev/null; then
+            known=$(gh api --paginate "repos/$REPO/labels?per_page=100" --jq '.[].name')
+            while IFS= read -r label; do
+              if ! grep -Fxq "$label" <<< "$known"; then
+                color=dbab09
+                [[ "$label" != *" review ✅" ]] || color=1a7f37
+                gh label create "$label" --repo "$REPO" --force --color "$color"
+              fi
+              changes+=(--add-label "$label")
+            done < <(jq -r '.add[]' <<< "$delta")
+          fi
+          if (( ${#changes[@]} )); then gh pr edit "$PR" --repo "$REPO" "${changes[@]}"; fi
+          echo 'current=true' >> "$GITHUB_OUTPUT"
+          jq -r '.slots.final as $f | select(.pending | index($f) != null) | "invite_final=" + $f' "$state" >> "$GITHUB_OUTPUT"
+
+      - name: Update scientific acceptance check
+        if: steps.labels.outputs.current == 'true'
+        run: |
+          PYTHONPATH=.github/scripts python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          from pr_review import update_check
+          state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "review-state.json").read_text())
+          update_check(os.environ["REPO"], state["head"], state["complete"], state["summary"])
+          PYTHON
+
+      - name: Assign final reviewer
+        if: steps.labels.outputs.invite_final != ''
+        env:
+          REVIEWER: ${{ steps.labels.outputs.invite_final }}
+          HEAD_SHA: ${{ steps.reviews.outputs.head }}
+        run: |
+          state="$RUNNER_TEMP/final-invitation.json"
+          python3 .github/scripts/pr_review.py "$PR" --head "$HEAD_SHA" --output "$state"
+          jq -e --arg r "$REVIEWER" '.slots.final == $r and (.pending | index($r) != null)' "$state" >/dev/null || exit 0
+          gh pr edit "$PR" --repo "$REPO" --add-reviewer "$REVIEWER"
+
+      - name: Restore outstanding parallel review requests
+        if: steps.labels.outputs.current == 'true'
+        run: |
+          while IFS= read -r reviewer; do
+            gh pr edit "$PR" --repo "$REPO" --add-reviewer "$reviewer"
+          done < <(jq -r '.slots.final as $f | .pending[] | select(. != $f)' "$RUNNER_TEMP/review-state.json")

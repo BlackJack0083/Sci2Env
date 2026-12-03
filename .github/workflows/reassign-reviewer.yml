@@ -8,25 +8,13 @@ permissions: {}
 jobs:
   reassign:
     if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/reassign')
-    runs-on: ubuntu-latest
-    concurrency:
-      group: scientific-pr-review-${{ github.event.issue.number }}
-      queue: max
     permissions:
+      actions: read
       contents: read
       pull-requests: write
       issues: write
       checks: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
-      - name: Reassign the requested reviewer slot
-        env:
-          PR: ${{ github.event.issue.number }}
-          ACTOR: ${{ github.event.comment.user.login }}
-          REASSIGN: ${{ github.event.comment.body }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          GH_TOKEN: ${{ github.token }}
-        run: uv run --locked --python 3.12 python .github/scripts/pr_review.py "$PR"
+    uses: ./.github/workflows/review-labels.yml
+    with:
+      pr_number: ${{ format('{0}', github.event.issue.number) }}
+      reassign_command: ${{ github.event.comment.body }}

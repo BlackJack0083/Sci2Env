@@ -24,7 +24,6 @@ class ReviewFlowTest(unittest.TestCase):
         self.requests = set()
         self.reviews = []
         self.labels = set()
-        self.verdict = None
         self.valid = True
         pool = {"reviewers_by_field": {"physics": ["author", "domain"]},
                 "reviewers_technical": ["technical"], "reviewers_final": ["final"]}
@@ -35,8 +34,6 @@ class ReviewFlowTest(unittest.TestCase):
         self.mock("mechanical_checks_pass", side_effect=lambda *args: self.valid)
         self.mock("find_markers", side_effect=lambda *args: [(1, self.slots)] if self.slots else [])
         self.mock("cmd_set", side_effect=lambda a: self.slots.update({s: getattr(a, s) for s in pr_review.SLOTS}))
-        self.mock("update_labels", side_effect=lambda repo, pr, old, new: setattr(self, "labels", new))
-        self.mock("update_check", side_effect=lambda repo, head, passed, msg: setattr(self, "verdict", passed))
 
     def mock(self, name, *args, **kwargs):
         p = patch.object(pr_review, name, *args, **kwargs)
@@ -55,13 +52,13 @@ class ReviewFlowTest(unittest.TestCase):
         return self.pr
 
     def sync(self, cmd=""):
-        pr_review.reconcile("owner/repo", 1, "main", cmd)
+        return pr_review.review_state("owner/repo", 1, "main", cmd)
 
     def vote(self, who, state):
         self.reviews.append({"event": "reviewed", "id": len(self.reviews) + 1, "user": {"login": who},
                              "state": state, "commit_id": self.pr["head"]["sha"]})
         self.requests.discard(who)
-        pr_review.reconcile("owner/repo", 1, "main")
+        return self.sync()
 
     def test_review_event_cannot_assign_first_pair(self):
         self.slots.clear()
@@ -71,52 +68,45 @@ class ReviewFlowTest(unittest.TestCase):
 
     def test_parallel_final_revision_and_dismissal(self):
         self.pr["draft"] = True
-        self.sync()
-        self.assertFalse(self.requests)
+        self.assertFalse(self.sync()["reviewing"])
         self.pr["draft"] = False
-        self.sync()
-        self.sync()
-        self.assertEqual(self.requests, {"domain", "technical"})
-        self.vote("other", "APPROVED")
-        self.vote("domain", "APPROVED")
-        self.vote("technical", "CHANGES_REQUESTED")
-        self.assertIn("waiting on author", self.labels)
-        self.vote("technical", "APPROVED")
-        self.assertEqual(self.requests, {"final"})
-        self.vote("final", "APPROVED")
-        self.assertTrue(self.verdict)
-        self.vote("domain", "DISMISSED")
-        self.assertFalse(self.verdict)
-        self.assertNotIn("final review ✅", self.labels)
-        self.vote("domain", "APPROVED")
-        self.assertFalse(self.verdict)
-        self.vote("final", "APPROVED")
-        self.assertTrue(self.verdict)
+        self.assertEqual(self.sync()["pending"], ["domain", "technical"])
+        self.assertFalse(self.vote("other", "APPROVED")["passed"])
+        self.assertEqual(self.vote("domain", "APPROVED")["passed"], ["domain"])
+        decision = self.vote("technical", "CHANGES_REQUESTED")
+        self.assertTrue(decision["changes_requested"])
+        self.assertEqual(decision["passed"], ["domain"])
+        self.assertEqual(self.vote("technical", "APPROVED")["passed"], ["domain", "technical"])
+        self.slots["final"] = "final"
+        self.assertEqual(self.sync()["pending"], ["final"])
+        self.assertTrue(self.vote("final", "APPROVED")["complete"])
+        dismissed = self.vote("domain", "DISMISSED")
+        self.assertFalse(dismissed["complete"])
+        self.assertNotIn("final", dismissed["passed"])
+        self.assertFalse(self.vote("domain", "APPROVED")["complete"])
+        self.assertTrue(self.vote("final", "APPROVED")["complete"])
         self.pr["head"]["sha"] = "next"
         self.valid = False
-        self.sync()
-        self.assertEqual(self.labels, set())
-        self.assertFalse(self.verdict)
+        self.assertFalse(self.sync()["reviewing"])
+        self.assertFalse(pr_review.review_state("owner/repo", 1, "main", expected_head="abc"))
         self.valid = True
-        self.sync()
-        self.assertEqual(self.requests, {"domain", "technical"})
+        self.assertEqual(self.sync()["pending"], ["domain", "technical"])
 
     def test_reassign_excludes_author_and_reconciles_roles(self):
-        self.sync()
         self.vote("domain", "APPROVED")
         with self.assertRaises(ValueError):
             self.sync("/reassign domain @author")
         pr_review.REVIEWER_POOL["reviewers_by_field"]["physics"].append("replacement")
-        self.sync("/reassign domain @replacement")
-        self.assertEqual(self.requests, {"replacement", "technical"})
-        self.assertNotIn("domain review ✅", self.labels)
+        decision = self.sync("/reassign domain @replacement")
+        self.assertEqual(decision["pending"], ["replacement", "technical"])
+        self.assertNotIn("domain", decision["passed"])
 
     def test_empty_pool_cannot_approve(self):
         self.slots["technical"] = ""
         pr_review.REVIEWER_POOL["reviewers_technical"] = []
-        self.sync()
-        self.assertEqual(self.requests, {"domain"})
-        self.assertFalse(self.verdict)
+        decision = self.sync()
+        self.assertEqual(decision["pending"], ["domain"])
+        self.assertFalse(decision["complete"])
 
 
 class ReuseTest(unittest.TestCase):
