@@ -1,0 +1,12 @@
+#!/bin/bash
+{% if canary %}
+# {{ canary }}
+{% endif %}
+# Reference solution (oracle). Harbor uploads solution/ to /solution and runs this script.
+set -euo pipefail
+SOLUTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+{% if entrypoint.endswith('.py') %}
+python3 "$SOLUTION_DIR/{{ entrypoint }}"
+{% else %}
+bash "$SOLUTION_DIR/{{ entrypoint }}"
+{% endif %}

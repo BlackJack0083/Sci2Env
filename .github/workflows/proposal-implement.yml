@@ -124,7 +124,7 @@ jobs:
           SCI2ENV_MODEL_KEY: ${{ secrets.SCI2ENV_MODEL_KEY }}
         run: |
           implement/.venv/bin/node3 implement "$GITHUB_WORKSPACE/input/$TASK" \
-            --profile sci2env --sandbox docker --out "$RUNNER_TEMP/node3"
+            --profile sci2env --reviewed-markdown --sandbox docker --out "$RUNNER_TEMP/node3"
       - name: Collect implementation result
         if: "!cancelled() && steps.config.outcome == 'success'"
         run: |

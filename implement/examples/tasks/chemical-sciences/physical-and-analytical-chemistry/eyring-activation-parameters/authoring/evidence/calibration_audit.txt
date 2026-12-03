@@ -1,0 +1,14 @@
+canonical dataset, worst error / tolerance (dH, dS):
+  oracle        dH     0.200x   dS     0.190x
+  nls_direct    dH     0.201x   dS     0.191x
+  arrhenius_ea  dH     2.771x   dS     2.521x
+  celsius       dH    95.152x   dS    73.997x
+  log10_slope   dH    54.438x   dS    14.471x
+  missing_e     dH     0.207x   dS     2.521x
+seed audit over 40 regenerated datasets (worst ratio over seeds; for negatives the smallest per-dataset worst ratio; #datasets failing):
+  oracle        dH     0.464x   dS     0.431x   failing 0/40
+  nls_direct    dH     0.463x   dS     0.429x   failing 0/40
+  arrhenius_ea  dH     2.624x   dS     2.278x   failing 40/40
+  celsius       dH    82.151x   dS    63.524x   failing 40/40
+  log10_slope   dH    46.698x   dS     6.401x   failing 40/40
+  missing_e     dH     0.091x   dS     2.278x   failing 40/40

@@ -1,0 +1,16 @@
+{% if canary %}
+# {{ canary }}
+{% endif %}
+# Verifier image for {{ slug }}: fresh container, no network, sees only whitelisted artifacts.
+FROM {{ base_image }}
+
+# Optional package index (site configuration); unset by default.
+ARG PIP_INDEX_URL
+ARG PIP_TRUSTED_HOST
+{% if apt %}
+RUN apt-get update && apt-get install -y --no-install-recommends {{ apt|join(" ") }} && rm -rf /var/lib/apt/lists/*
+{% endif %}
+RUN pip install --no-cache-dir {{ pip|join(" ") }}
+
+RUN mkdir -p /logs/verifier {{ artifact_parents|join(" ") }}
+COPY . /tests/

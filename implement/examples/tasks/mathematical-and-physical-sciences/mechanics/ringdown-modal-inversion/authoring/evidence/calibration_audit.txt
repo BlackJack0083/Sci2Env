@@ -1,0 +1,14 @@
+canonical dataset, worst error / tolerance (f0, zeta):
+  oracle         f0    0.202x   zeta    0.201x
+  alt_pencil     f0    0.222x   zeta    0.190x
+  fd_as_f0       f0    3.757x   zeta    0.201x
+  omega_as_hz    f0  880.890x   zeta    0.201x
+  logdec_raw     f0   18.555x   zeta   19.502x
+  fft_halfpower  f0    3.353x   zeta   18.462x
+seed audit over 40 regenerated datasets (worst ratio, #datasets failing):
+  oracle         f0    0.615x   zeta    0.363x   failing 0/40
+  alt_pencil     f0    0.626x   zeta    0.353x   failing 0/40
+  fd_as_f0       f0    4.106x   zeta    0.363x   failing 40/40
+  omega_as_hz    f0  884.393x   zeta    0.363x   failing 40/40
+  logdec_raw     f0  139.950x   zeta   48.577x   failing 40/40
+  fft_halfpower  f0    3.353x   zeta   18.462x   failing 40/40

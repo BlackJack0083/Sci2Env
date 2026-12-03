@@ -1,0 +1,17 @@
+sample_id,parameter,value
+s01,f0_hz,37.5
+s01,zeta,0.004
+s02,f0_hz,121.3
+s02,zeta,0.012
+s03,f0_hz,8.9
+s03,zeta,0.065
+s04,f0_hz,250.0
+s04,zeta,0.0025
+s05,f0_hz,64.2
+s05,zeta,0.13
+s06,f0_hz,19.7
+s06,zeta,0.21
+s07,f0_hz,410.0
+s07,zeta,0.035
+s08,f0_hz,95.5
+s08,zeta,0.17
