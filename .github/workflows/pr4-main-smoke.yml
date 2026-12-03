@@ -1,0 +1,43 @@
+name: PR 4 merged CLI smoke test
+on:
+  push:
+    branches: [test/pr4-main-harbor-smoke]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      TASK: tasks/mathematical-and-physical-sciences/mechanics/ringdown-modal-inversion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Implement the repository fixture in Docker
+        run: |
+          mkdir -p "$RUNNER_TEMP/input"
+          cp -R implement/examples/tasks "$RUNNER_TEMP/input/"
+          uv run --project implement --python 3.12 node3 implement "$RUNNER_TEMP/input/$TASK" --profile sci2env --reviewed-markdown --sandbox docker --out "$RUNNER_TEMP/build"
+      - name: Check the package
+        working-directory: ${{ runner.temp }}/input
+        run: |
+          for checker in "$GITHUB_WORKSPACE"/ci_checks/check-*.sh; do bash "$checker" "$TASK"; done
+      - name: Oracle and Nop in Harbor
+        run: |
+          uv tool install --python 3.12 'harbor==0.27.0'
+          for agent in oracle nop; do
+            harbor run -p "$RUNNER_TEMP/input/$TASK" --agent "$agent" --env docker --force-build -o "$RUNNER_TEMP/trials" --job-name "$agent"
+            score=0
+            if [[ "$agent" == oracle ]]; then score=1; fi
+            jq -es --argjson expected "$score" 'length == 1 and (.[0] | .exception_info == null and .verifier_result.rewards.reward == $expected)' "$RUNNER_TEMP/trials/$agent"/*/result.json
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr4-fixture-reports
+          path: |
+            ${{ runner.temp }}/build/runs/*/run.json
+            ${{ runner.temp }}/trials/*/*/result.json
+            ${{ runner.temp }}/trials/*/*/trial.log
