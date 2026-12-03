@@ -14,7 +14,7 @@ PR 侧栏的 Labels 显示当前提案版本的人工裁决。评审人批准后
 ### 维护者配置
 
 - [评审人名单](.github/reviewer-pool.yml) 按征集表的 8 个一级大类分组，列出 50 个二级学科。中文注释对应原名，英文键用于任务路径和 Node 2 分派。维护者在 `reviewers_by_field` 中按任务的 field 填写 GitHub 用户名，例如 `astronomy: [alice, bob]`。排除作者后如无合适人选，依次尝试 `reviewers_domain_backup` 和 `reviewers_technical`。原来的 Actions Variables `SCI2ENV_REVIEWERS_BY_FIELD`、`SCI2ENV_REVIEWERS` 有值时，优先使用原名单。
-- [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。在 `gateways.lab.base_url` 填写实验室网关的 API 根地址，在 `proposal_review.model` 填写实际部署的模型。选择其他兼容网关时，填 `proposal_review.llm_provider` 并配置该网关条目指定的 Actions Secret。Node 1 支持 Anthropic Messages 和 OpenAI 兼容 Chat Completions。直连 Claude 时设置 `proposal_review.llm_provider: direct`、`proposal_review.model` 为账号已开通的 `claude-…` 型号，并配置 Actions Secret `ANTHROPIC_API_KEY`。切换前清除仍指向 ECNU 的 `SCI2ENV_MODEL_URL` 和 `SCI2ENV_MODEL` 覆盖值。旧版完整端点覆盖 `SCI2ENV_MODEL_URL` 配合 `SCI2ENV_MODEL_KEY` 优先使用；`SCI2ENV_MODEL` 和 `SCI2ENV_MODEL_REVISION` 仍可覆盖模型名和部署版本。线上工作流从默认分支读取这两份 YAML。
+- [模型配置](.github/llm-config.yml) 供 Node 1 科学审核和本地校准共用。提案审核默认使用 `gateways.ecnu` 和 `ecnu-max`，凭据由 GitHub Actions Secret `SCI2ENV_MODEL_KEY` 提供。选择其他兼容网关时，填 `proposal_review.llm_provider` 并配置该网关条目指定的 Actions Secret。Node 1 支持 Anthropic Messages 和 OpenAI 兼容 Chat Completions。直连 Claude 时设置 `proposal_review.llm_provider: direct`、`proposal_review.model` 为账号已开通的 `claude-…` 型号，并配置 Actions Secret `ANTHROPIC_API_KEY`。切换前清除仍指向 ECNU 的 `SCI2ENV_MODEL_URL` 和 `SCI2ENV_MODEL` 覆盖值。旧版完整端点覆盖 `SCI2ENV_MODEL_URL` 配合 `SCI2ENV_MODEL_KEY` 优先使用；`SCI2ENV_MODEL` 和 `SCI2ENV_MODEL_REVISION` 仍可覆盖模型名和部署版本。线上工作流从默认分支读取这两份 YAML。
 - [判分负例试验提示词](.github/hack-trial-prompt.md) 供 Node 4 验证已知错误的科学输出是否得到预期扣分。目前可由评审人手动使用，自动 rollout 待接入。
 
 ### 材料放在哪里
@@ -180,7 +180,7 @@ unset SCI2ENV_MODEL_KEY
 
 评审命令接受 Markdown 文件或任务目录，自动从正文识别图片。传入任务目录时会一并评审配套 Markdown，每张图相对于引用它的文件解析。`--author-fit` 开启独立的作者评审；不带该选项时仅运行科学评审。命令将结果 JSON 写到标准输出。校准命令使用仓库自带的变星周期与开放式问题两个样例，逐题打印预期和实际档位，有偏差时返回非零。去掉 `--live` 可离线检查样例格式。若要同时查看作者匹配度与利益冲突披露，在提案 Markdown 中提供 `## Author Information` 章节。
 
-**在 GitHub 上联调。** 在测试仓库的 **Settings → Secrets and variables → Actions** 设置同名的两个 Variables（`SCI2ENV_MODEL_URL`、`SCI2ENV_MODEL`）和一个 Secret（`SCI2ENV_MODEL_KEY`）。ECNU 测试使用完整的 Chat Completions URL；自托管 Messages 服务可填写以 `/v1/messages` 结尾的完整端点并使用同一 Secret 名。新开一条只含模拟材料的任务 PR，例如 `tasks/physical-sciences/astronomy/demo/instruction.md`，或在 **Actions → Proposal review → Run workflow** 指定现有测试 PR 编号。已完成的同一版评审会复用；要测新一轮可更新该任务的 Markdown。要验证原生 review request，还需在对应学科的评审池中填入一名有仓库访问权、且与 PR 作者不同的评审人。
+**在 GitHub 上联调。** 在测试仓库的 **Settings → Secrets and variables → Actions** 配置 `SCI2ENV_MODEL_KEY`。端点和模型已在 YAML 中设定；需要覆盖默认值时才配置 `SCI2ENV_MODEL_URL` 和 `SCI2ENV_MODEL`。ECNU 测试使用完整的 Chat Completions URL；自托管 Messages 服务可填写以 `/v1/messages` 结尾的完整端点并使用同一 Secret 名。新开一条只含模拟材料的任务 PR，例如 `tasks/physical-sciences/astronomy/demo/instruction.md`，或在 **Actions → Proposal review → Run workflow** 指定现有测试 PR 编号。已完成的同一版评审会复用；要测新一轮可更新该任务的 Markdown。要验证原生 review request，还需在对应学科的评审池中填入一名有仓库访问权、且与 PR 作者不同的评审人。
 
 在 PR 评论中核对模型建议、理由、作者匹配度、利益冲突披露、可展开的完整评审和模型名。科学结论决定分派或返修，作者匹配度和披露仅供人工参考。每轮保留独立记录，送审后可在 Reviewers 中看到请求。
 

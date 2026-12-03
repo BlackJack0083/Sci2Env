@@ -12,6 +12,10 @@
 # openai 表示 Chat Completions，anthropic 表示 Messages，responses 表示 Responses。
 # 提案直连时 Claude 使用 Anthropic Messages，GPT 使用 OpenAI Chat Completions。
 gateways:
+  ecnu:
+    base_url: https://chat.ecnu.edu.cn/open/api/v1
+    api_key_secret: SCI2ENV_MODEL_KEY
+    surfaces: [openai]
   lab:
     base_url: ""  # 例如 https://gateway.example.org/v1
     api_key_secret: SCI2ENV_MODEL_KEY
@@ -119,6 +123,6 @@ review:
 # 已有部署可用 SCI2ENV_MODEL 和 SCI2ENV_MODEL_REVISION 分别覆盖模型名和版本。
 # 设置 SCI2ENV_MODEL_URL 会直接使用该完整端点，并选用 SCI2ENV_MODEL_KEY。
 proposal_review:
-  llm_provider: lab
-  model: ""
+  llm_provider: ecnu
+  model: ecnu-max
   model_revision: ""

@@ -28,7 +28,7 @@ reviewers_by_field:
   # 数理 — mathematical-and-physical-sciences
   mathematics: []  # 数学
   mechanics: []  # 力学
-  astronomy: []  # 天文学
+  astronomy: [ecnudl]  # 天文学
   physics: []  # 物理学
 
   # 化学 — chemical-sciences
