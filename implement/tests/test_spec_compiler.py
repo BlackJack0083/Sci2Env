@@ -286,3 +286,17 @@ def test_threshold_disclosure_needs_a_number_of_its_own_near_error_words():
     assert not mentions_threshold("Each run lasts 12 s; errors are reported per run.", 2.0)
     assert mentions_threshold("每个数值的绝对误差不超过 1 kJ/mol 即可。", 1.0)
     assert mentions_threshold("Answers within 2% of the truth pass.", 0.02)
+
+
+def test_reviewed_markdown_ignores_yaml_overrides(tmp_path, example_dir):
+    import shutil
+
+    task = tmp_path / "tasks" / "mathematical-and-physical-sciences" / "mechanics" / example_dir.name
+    shutil.copytree(example_dir, task)
+    (task / "proposal.yaml").unlink()
+    baseline = compile_spec(task, SCI, reviewed_markdown=True)
+    for name in ("proposal.yaml", "task_spec.yaml"):
+        (task / name).write_text("[invalid YAML")
+    actual = compile_spec(task, SCI, reviewed_markdown=True)
+    assert actual.ir == baseline.ir
+    assert actual.audit == baseline.audit

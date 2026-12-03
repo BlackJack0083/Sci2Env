@@ -437,7 +437,8 @@ def first_paragraph(text: str, limit: int = 300) -> str:
     return ""
 
 
-def intake_submission(root: Path, backend: AgentBackend, answers: dict | None = None) -> tuple[dict, list[AuditFinding]]:
+def intake_submission(root: Path, backend: AgentBackend, answers: dict | None = None,
+                      *, reviewed_markdown: bool = False) -> tuple[dict, list[AuditFinding]]:
     """Expert task directory (Sci2Env / data-collection layout) -> IR dict (+ findings).
 
     Metadata comes from the path (tasks/<domain>/<field>/<task>), instruction.md and the
@@ -461,7 +462,7 @@ def intake_submission(root: Path, backend: AgentBackend, answers: dict | None = 
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
     try:
-        proposal = unfold_cjk(yaml.safe_load(read("proposal.yaml")) or {})
+        proposal = {} if reviewed_markdown else unfold_cjk(yaml.safe_load(read("proposal.yaml")) or {})
         if not isinstance(proposal, dict):
             raise ValueError("应为“字段: 内容”的形式")
     except (yaml.YAMLError, ValueError) as exc:
@@ -922,18 +923,19 @@ def plain_words(message: str) -> str:
     return text
 
 
-def compile_spec(source: Path, profile: Profile, backend: AgentBackend | None = None) -> CompiledSpec:
+def compile_spec(source: Path, profile: Profile, backend: AgentBackend | None = None,
+                 *, reviewed_markdown: bool = False) -> CompiledSpec:
     backend = backend or MockBackend()
     source = Path(source).resolve()
     findings: list[AuditFinding] = []
     answers: dict = {}
-    if source.is_file():
+    if not reviewed_markdown and source.is_file():
         src_dir, raw = source.parent, yaml.safe_load(source.read_text(encoding="utf-8"))
-    elif (source / "task_spec.yaml").is_file():
+    elif not reviewed_markdown and (source / "task_spec.yaml").is_file():
         src_dir, raw = source, yaml.safe_load((source / "task_spec.yaml").read_text(encoding="utf-8"))
     else:
         src_dir = source
-        raw, findings = intake_submission(source, backend, answers)
+        raw, findings = intake_submission(source, backend, answers, reviewed_markdown=reviewed_markdown)
     blocked = any(f.severity == "blocker" for f in findings)
     try:
         ir = TaskSpecIR.model_validate(raw)

@@ -77,7 +77,7 @@ def test_verifier_plan_is_fresh_offline_and_limited(built, tmp_path):
     assert create.startswith("docker create") and "--network none" in create and "--memory 2048m" in create
     assert create.endswith("bash /tests/test.sh") and "verifier-" in create
     assert any(c.startswith("docker cp") and c.endswith(":/root/results/modal_parameters.csv") for c in plan)
-    assert any(":/logs/verifier/." in c for c in plan)
+    assert any(":/logs/verifier/reward.txt" in c for c in plan)
 
 
 def test_missing_artifact_is_not_copied_in(built, tmp_path):
@@ -198,3 +198,41 @@ def test_remote_start_that_really_fails_is_reported(tmp_path):
 
     res = Refuses(tmp_path).exec_script("echo done", 60, "t")
     assert res.rc == 255 and "could not start remote job" in res.out
+
+
+def test_docker_names_and_directories_are_independent_of_fixture_ids(built, tmp_path):
+    ex = _dry(built["sci2env"], tmp_path)
+    run = ex.run_verifier("expert sample #2", {})
+    assert all("expert sample #2" not in command for command in run.commands)
+    assert all("expert sample #2" not in str(p) for p in ex.work.rglob("*"))
+
+
+def test_collector_accepts_single_regular_file_only():
+    import io
+    import tarfile
+
+    import pytest
+
+    from node3.gates.collect_file import copy_member
+
+    for types, limit, valid in [
+        ([tarfile.REGTYPE], 4, True), ([tarfile.REGTYPE], 3, False),
+        ([tarfile.REGTYPE, tarfile.REGTYPE], 8, False),
+        ([tarfile.SYMTYPE], 4, False), ([tarfile.LNKTYPE], 4, False), ([tarfile.DIRTYPE], 4, False),
+    ]:
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            for kind in types:
+                member = tarfile.TarInfo("result")
+                member.type = kind
+                member.size = 4 if kind == tarfile.REGTYPE else 0
+                archive.addfile(member, io.BytesIO(b"data"))
+        data.seek(0)
+        output = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="r|") as archive:
+            if valid:
+                copy_member(archive, output, limit)
+                assert output.getvalue() == b"data"
+            else:
+                with pytest.raises(ValueError):
+                    copy_member(archive, output, limit)

@@ -40,7 +40,9 @@ else:  # pragma: no cover
 # never gets them: containers receive an explicit list of variables, and the host sandbox drops these.
 SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
 RC_MARK = "__NODE3_RC__="
-ART_MARK = "__NODE3_ART__="
+VERIFIER_FILES = ("reward.txt", "reward.json", "reward-details.json", "ctrf.json")
+MAX_REPORT_BYTES = 16 * 1024**2
+MAX_ARTIFACT_BYTES = 1024**3
 TRANSIENT_BUILD = re.compile(
     r"(i/o timeout|TLS handshake timeout|connection reset|temporary failure in name resolution|"
     r"Read timed out|Connection timed out|503 Service Unavailable|502 Bad Gateway|EOF occurred)", re.I)
@@ -69,6 +71,11 @@ class PackageInfo:
     def load(cls, root: Path) -> "PackageInfo":
         t = tomllib.loads((root / "task.toml").read_text(encoding="utf-8"))
         arts = [a.get("source") if isinstance(a, dict) else a for a in t.get("artifacts", [])]
+        for path in arts:
+            if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
+                    or path != Path(path).as_posix() or ".." in Path(path).parts or path == "/"
+                    or not path.isprintable()):
+                raise ValueError(f"invalid container artifact path: {path!r}")
         env = t.get("environment", {})
         venv = t.get("verifier", {}).get("environment", {}) or env
         return cls(root=root, slug=root.name, artifacts=[str(a) for a in arts],
@@ -172,7 +179,7 @@ class SSHRunner:
     def exec_script(self, script: str, timeout: float, label: str) -> CmdResult:
         if timeout <= self.detach_after:
             return self._ssh("bash -s", timeout + 30, stdin=script)
-        job = f"{self.remote_base}/.jobs/{label}-{uuid.uuid4().hex[:8]}"
+        job = shlex.quote(f"{self.remote_base}/.jobs/{uuid.uuid4().hex}")
         r = self._ssh(f"mkdir -p {job} && cat > {job}/script.sh", 60, stdin=script)
         if r.rc != 0:
             return CmdResult(r.rc, "could not stage remote job: " + r.out, r.duration_s)
@@ -250,6 +257,10 @@ class DockerExecutor(Executor):
     # -- helpers
     def _stage(self) -> None:
         if not self.staged and not self.dry_run:
+            helper = self.work / "collector"
+            helper.mkdir(exist_ok=True)
+            shutil.copyfile(Path(__file__).with_name("collect_file.py"), helper / "collect_file.py")
+            self.runner.push(helper)
             self.runner.push(self.pkg)
             self.staged = True
 
@@ -261,9 +272,13 @@ class DockerExecutor(Executor):
             return CmdResult(0, "(dry-run: not executed)", 0.0)
         return self.runner.exec_script(self._script(lines), timeout, label)
 
+    def _collect(self, source: str, destination: str, limit: int) -> str:
+        helper = self.runner.remote(self.work / "collector" / "collect_file.py")
+        return shlex.join(["python3", helper, source, destination, str(limit)])
+
     @staticmethod
     def _marks(out: str, mark: str) -> list[str]:
-        return [ln.split(mark, 1)[1].strip() for ln in out.splitlines() if mark in ln]
+        return [ln[len(mark):] for ln in out.splitlines() if ln.startswith(mark) and ln[len(mark):].isdigit()]
 
     # -- G3
     def build_commands(self) -> list[list[str]]:
@@ -298,8 +313,8 @@ class DockerExecutor(Executor):
     # -- agent phase
     def run_agent(self, label: str, solution: bool) -> AgentRun:
         self._stage()
-        name = f"node3-{self.info.slug}-{label}-{uuid.uuid4().hex[:6]}"
-        out_dir = self.work / label / "artifacts"
+        name = f"node3-agent-{uuid.uuid4().hex}"
+        out_dir = self.work / name / "artifacts"
         out_dir.mkdir(parents=True, exist_ok=True)
         r_out = self.runner.remote(out_dir)
         net = "none" if self.info.agent_network == "no-network" else "bridge"
@@ -317,31 +332,30 @@ class DockerExecutor(Executor):
             ex = f"timeout {int(self.info.agent_timeout)} docker exec {name} bash /solution/solve.sh"
             lines += [f"{cp} >/dev/null || {{ docker rm -f {name} >/dev/null 2>&1; exit 91; }}", f"{ex}; RC=$?"]
             shown += [cp, ex]
-        for a in self.info.artifacts:
-            dst = f"{r_out}{a}"
-            cp = f"docker cp {name}:{shlex.quote(a)} {shlex.quote(dst)}"
-            lines += [f"mkdir -p {shlex.quote(os.path.dirname(dst))}",
-                      f"{cp} >/dev/null 2>&1 && echo '{ART_MARK}{a}'"]
+        lines.append(f"mkdir -p {shlex.quote(r_out)} || exit 91")
+        arts = {}
+        for index, path in enumerate(self.info.artifacts):
+            filename = f"artifact-{index}"
+            cp = self._collect(f"{name}:{path}", f"{r_out}/{filename}", MAX_ARTIFACT_BYTES)
+            lines.append(f"{cp} || {{ docker rm -f {name} >/dev/null; exit 91; }}")
             shown.append(cp)
+            arts[path] = out_dir / filename
         lines += [f"docker rm -f {name} >/dev/null", f"echo '{RC_MARK}'$RC"]
         shown.append(f"docker rm -f {name}")
-        r = self._exec(lines, self.info.agent_timeout + 120, f"agent-{label}")
-        if not self.dry_run:
+        r = self._exec(lines, self.info.agent_timeout + 120, "agent")
+        if not self.dry_run and r.rc == 0:
             self.runner.pull(out_dir)
-        found = set(self._marks(r.out, ART_MARK))
-        arts = {a: (out_dir / a.lstrip("/")) if a in found else None for a in self.info.artifacts}
+        arts = {a: p if p.is_file() else None for a, p in arts.items()}
         rcs = self._marks(r.out, RC_MARK)
-        infra = "" if (self.dry_run or rcs) else f"agent phase did not complete (exit {r.rc}): {r.out[-500:]}"
+        infra = "" if (self.dry_run or (r.rc == 0 and rcs)) else f"agent phase did not complete (exit {r.rc}): {r.out[-500:]}"
         return AgentRun(label, int(rcs[-1]) if rcs else r.rc, arts, r.out, r.duration_s, shown, infra)
 
     # -- verifier phase
     def run_verifier(self, label: str, artifacts: dict[str, Path | None]) -> VerifierRun:
         self._stage()
-        name = f"node3-{self.info.slug}-{label}-v-{uuid.uuid4().hex[:6]}"
-        base = self.work / label
+        name = f"node3-verifier-{uuid.uuid4().hex}"
+        base = self.work / name
         inbox = base / "inbox"
-        if inbox.exists():
-            shutil.rmtree(inbox)
         inbox.mkdir(parents=True)
         for a, src in artifacts.items():
             if src is not None:
@@ -349,8 +363,6 @@ class DockerExecutor(Executor):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dst)
         out_dir = base / "verifier"
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True)
         if not self.dry_run:
             self.runner.push(base)
@@ -367,16 +379,20 @@ class DockerExecutor(Executor):
             lines.append(f"{cp} >/dev/null || {{ docker rm -f {name} >/dev/null 2>&1; exit 91; }}")
             shown.append(cp)
         start = f"timeout {int(self.info.verifier_timeout)} docker start -a {name}"
-        back = f"docker cp {name}:/logs/verifier/. {shlex.quote(r_out)}/"
-        lines += [f"{start}; RC=$?", f"mkdir -p {shlex.quote(r_out)}", f"{back} >/dev/null 2>&1",
-                  f"docker rm -f {name} >/dev/null", f"echo '{RC_MARK}'$RC"]
-        shown += [start, back, f"docker rm -f {name}"]
-        r = self._exec(lines, self.info.verifier_timeout + 120, f"verifier-{label}")
-        if not self.dry_run:
+        lines.append(f"{start}; RC=$?")
+        shown.append(start)
+        for filename in VERIFIER_FILES:
+            cp = self._collect(f"{name}:/logs/verifier/{filename}", f"{r_out}/{filename}", MAX_REPORT_BYTES)
+            lines.append(f"{cp} || {{ docker rm -f {name} >/dev/null; exit 91; }}")
+            shown.append(cp)
+        lines += [f"docker rm -f {name} >/dev/null", f"echo '{RC_MARK}'$RC"]
+        shown.append(f"docker rm -f {name}")
+        r = self._exec(lines, self.info.verifier_timeout + 120, "verifier")
+        if not self.dry_run and r.rc == 0:
             self.runner.pull(out_dir)
-        files = {p.name: p.read_text(errors="replace") for p in sorted(out_dir.iterdir()) if p.is_file()}
+        files = {p.name: p.read_text(errors="replace") for p in (out_dir / f for f in VERIFIER_FILES) if p.is_file()}
         rcs = self._marks(r.out, RC_MARK)
-        infra = "" if (self.dry_run or rcs) else f"verifier phase did not complete (exit {r.rc}): {r.out[-500:]}"
+        infra = "" if (self.dry_run or (r.rc == 0 and rcs)) else f"verifier phase did not complete (exit {r.rc}): {r.out[-500:]}"
         return VerifierRun(label, int(rcs[-1]) if rcs else r.rc, files, r.out, r.duration_s, shown, infra)
 
 

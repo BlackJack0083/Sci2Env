@@ -81,6 +81,7 @@ def _config(args, profile: str, source: Path | None = None) -> RunConfig:
     return RunConfig(profile=profile, sandbox=getattr(args, "sandbox", "auto"), out_root=Path(args.out),
                      docker_ssh=getattr(args, "docker_ssh", None), remote_dir=getattr(args, "remote_dir", "/tmp/node3-runs"),
                      ssh_opts=ssh_opts, build_args=pip, run_env=pip, max_repairs=getattr(args, "max_repairs", 5),
+                     reviewed_markdown=getattr(args, "reviewed_markdown", False),
                      backend=_backend(args, source) if source is not None else None)
 
 
@@ -127,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE)
     p = sub.add_parser("implement", help="Sci2Env Node 3: build + verify in Docker, then write runtime files into the task dir")
     p.add_argument("task_dir", type=Path)
+    p.add_argument("--reviewed-markdown", action="store_true",
+                   help="use reviewed Markdown and task files; ignore proposal.yaml and task_spec.yaml overrides")
     _common(p)
     for name, help_ in (("run", "full pipeline"), ("compile", "SpecCompiler + EnvBuilder + Synthesizer only")):
         p = sub.add_parser(name, help=help_)

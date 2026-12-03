@@ -8,6 +8,8 @@
 - 专家只写了文字、没写成代码的部分（参考解、评分脚本、做错的样例），配置了模型时由模型按专家的文字来写；写出来的文件同样要通过七项检查。见下面“模型”一节。
 - 是命令行工具，由 `/proposal-implement` 的工作流调用，也可以由有写权限的人在本机运行。
 
+工作流使用 `node3 implement --reviewed-markdown`。此模式从任务路径、已审 Markdown 和配套任务文件编译，忽略任务根目录的 `task_spec.yaml` 与 `proposal.yaml` 覆盖项。
+
 ## 安装
 
 ```bash
@@ -15,6 +17,8 @@ pip install ./implement          # 需要 Python 3.10 或更新
 ```
 
 写回需要 Docker。`--sandbox host` 是在本机试跑（不隔离，只能跑信得过的材料），`--sandbox dry-run` 只列出将要执行的 docker 命令。这两种方式结论最多是 `VERIFIED_PENDING_SANDBOX`，不写回。
+
+使用 `--docker-ssh` 时，Docker 所在机器需要提供 `python3`，用于读取 Docker 返回的单文件数据流。每个声明的求解器产物上限为 1 GiB。评分器收取 `reward.txt`、`reward.json`、`reward-details.json` 和 `ctrf.json`，每个文件上限为 16 MiB。
 
 ## 命令
 

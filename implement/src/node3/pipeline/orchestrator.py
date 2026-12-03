@@ -48,6 +48,7 @@ class RunConfig:
     build_args: dict[str, str] = field(default_factory=dict)
     run_env: dict[str, str] = field(default_factory=dict)
     backend: AgentBackend | None = None
+    reviewed_markdown: bool = False
     max_repairs: int = 5
     max_regenerations: int = 2  # how often a model is asked again for a file the gates found fault with
 
@@ -184,7 +185,7 @@ def compile_package(source: Path, cfg: RunConfig) -> tuple[CompiledSpec | None, 
     slug = Path(source).resolve().name if Path(source).is_dir() else Path(source).resolve().parent.name
     t0 = time.time()
     try:
-        cs = compile_spec(Path(source), profile, backend)
+        cs = compile_spec(Path(source), profile, backend, reviewed_markdown=cfg.reviewed_markdown)
     except SpecError as exc:
         stages.append(StageRecord(stage="SpecCompiler", status="failed", detail=str(exc)[:300], duration_s=time.time() - t0))
         return None, None, stages, _blocked(exc.findings, profile, slug, cfg, stages)
