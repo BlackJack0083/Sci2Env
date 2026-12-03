@@ -20,7 +20,7 @@ class ReviewFlowTest(unittest.TestCase):
     def setUp(self):
         self.pr = {"state": "open", "head": {"sha": "abc"}, "base": {"ref": "main"},
                    "user": {"login": "author"}, "draft": False, "labels": [], "requested_reviewers": []}
-        self.slots = {}
+        self.slots = {"domain": "domain", "technical": "technical", "final": ""}
         self.requests = set()
         self.reviews = []
         self.labels = set()
@@ -54,20 +54,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.pr["labels"] = [{"name": name} for name in self.labels]
         return self.pr
 
-    def test_repair_routes_original_eligible_reviewers_after_validation(self):
-        self.labels.add("task fix")
-        lookup = self.mock("lookup", return_value={"slots": {"domain": "domain", "technical": "technical"}})
-        self.valid = False
-        self.sync()
-        lookup.assert_not_called()
-        self.valid = True
-        self.sync()
-        lookup.assert_called_once()
-        self.assertEqual(self.requests, {"domain", "technical"})
-
     def sync(self, cmd=""):
-        if not cmd:
-            pr_review.assign_initial("owner/repo", 1, "main", self.pr["head"]["sha"])
         pr_review.reconcile("owner/repo", 1, "main", cmd)
 
     def vote(self, who, state):
@@ -77,12 +64,10 @@ class ReviewFlowTest(unittest.TestCase):
         pr_review.reconcile("owner/repo", 1, "main")
 
     def test_review_event_cannot_assign_first_pair(self):
-        pr_review.reconcile("owner/repo", 1, "main")
+        self.slots.clear()
+        self.sync()
         self.assertEqual(self.requests, set())
         self.assertFalse(self.slots)
-        self.assertFalse(pr_review.assign_initial("owner/repo", 1, "main", "stale-head"))
-        self.sync()
-        self.assertEqual(self.requests, {"domain", "technical"})
 
     def test_parallel_final_revision_and_dismissal(self):
         self.pr["draft"] = True
@@ -127,6 +112,7 @@ class ReviewFlowTest(unittest.TestCase):
         self.assertNotIn("domain review ✅", self.labels)
 
     def test_empty_pool_cannot_approve(self):
+        self.slots["technical"] = ""
         pr_review.REVIEWER_POOL["reviewers_technical"] = []
         self.sync()
         self.assertEqual(self.requests, {"domain"})

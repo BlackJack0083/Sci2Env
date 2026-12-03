@@ -10,7 +10,6 @@ from urllib.parse import quote
 
 from pick_reviewer import candidates, least_loaded
 from proposal_review import REVIEWER_POOL, api, items, sync_proposal_request
-from task_reviewers import lookup
 from slot_marker import SLOTS, cmd_set, find_markers, merge_slots
 
 APPROVED = {slot: f"{slot} review ✅" for slot in SLOTS}
@@ -143,36 +142,6 @@ def reassign(command, slots, field, author, repo, reviews, parallel):
         slots[slot] = replacement
 
 
-def assign_initial(repo, number, branch, head):
-    """Fill the parallel slots after the automated checks pass, preserving existing picks."""
-    endpoint = f"repos/{repo}/pulls/{number}"
-    pr = api(endpoint)
-    if pr["state"] != "open" or pr["draft"] or pr["base"]["ref"] != branch or pr["head"]["sha"] != head:
-        return {}
-    proposal = sync_proposal_request(f"repos/{repo}", number, pr)
-    if proposal.get("state") != "approved" or not mechanical_checks_pass(repo, head, proposal["path"]):
-        return {}
-    slots = merge_slots(find_markers(repo, number))
-    previous = slots.copy()
-    field = proposal["path"].split("/")[2]
-    author = pr["user"]["login"].lower()
-    original = {}
-    if not any(slots.values()) and any(label["name"] == "task fix" for label in pr["labels"]):
-        original = lookup(repo, proposal["path"], REVIEWER_POOL)["slots"]
-    for slot in SLOTS[:2]:
-        if not slots[slot]:
-            pool = candidates(REVIEWER_POOL, slot, field, [author, *slots.values()])
-            returning = (original.get(slot) or "").lower()
-            slots[slot] = returning if returning and returning in pool else least_loaded(repo, pool)
-    if slots != previous:
-        pr = api(endpoint)
-        if pr["state"] != "open" or pr["draft"] or pr["head"]["sha"] != head:
-            return {}
-        cmd_set(SimpleNamespace(repo=repo, pr=number, **slots))
-        api(f"{endpoint}/requested_reviewers", *[f"reviewers[]={slots[s]}" for s in SLOTS[:2] if slots[s] != previous[s]])
-    return slots
-
-
 def reconcile(repo, number, branch, command=""):
     endpoint = f"repos/{repo}/pulls/{number}"
     pr = api(endpoint)
@@ -239,15 +208,7 @@ def reconcile(repo, number, branch, command=""):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr", type=int)
-    parser.add_argument("--assign-initial", metavar="HEAD")
     args = parser.parse_args()
-    if args.assign_initial:
-        slots = assign_initial(os.environ["GITHUB_REPOSITORY"], args.pr, os.environ["DEFAULT_BRANCH"], args.assign_initial)
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            for role in SLOTS[:2]:
-                print(f"{role}={slots.get(role, '')}", file=output)
-            print(f"assigned={'true' if any(slots.values()) else 'false'}", file=output)
-        raise SystemExit(0)
     body = os.environ.get("REASSIGN", "").strip()
     if body:
         if body.split()[0] != "/reassign":

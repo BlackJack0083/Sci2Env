@@ -79,6 +79,7 @@ jobs:
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
           echo "pr_number=$PR" >> "$GITHUB_OUTPUT"
           jq -r '"draft=" + (.draft|tostring)' <<< "$pr" >> "$GITHUB_OUTPUT"
+          jq -r '"author=" + .user.login, "task_fix=" + (any(.labels[]; .name == "task fix")|tostring)' <<< "$pr" >> "$GITHUB_OUTPUT"
           # Proposals and implementations share a PR. Only approved task revisions enter package review.
           PYTHONPATH=.github/scripts uv run --locked --python 3.12 python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import os
@@ -87,6 +88,7 @@ jobs:
           if record.get("state") == "approved":
               print("task=" + record["path"])
           PYTHON
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Check status of all workflows
         if: steps.pr-info.outputs.task != ''
@@ -165,10 +167,90 @@ jobs:
 
           echo "Static: $STATIC_STATUS | Review: $REVIEW_STATUS | Validate: $VALIDATE_STATUS"
 
-      - name: Assign domain and technical reviewers
-        id: assign
+      - name: Select domain and technical reviewers
+        id: pick
         if: steps.status.outputs.all_passed == 'true' && steps.pr-info.outputs.draft == 'false'
-        run: uv run --locked --python 3.12 python .github/scripts/pr_review.py "$PR" --assign-initial "$HEAD_SHA"
+        env:
+          TASK: ${{ steps.pr-info.outputs.task }}
+          AUTHOR: ${{ steps.pr-info.outputs.author }}
+          TASK_FIX: ${{ steps.pr-info.outputs.task_fix }}
+        run: |
+          slots=$(python3 .github/scripts/slot_marker.py get --repo "$REPO" --pr "$PR")
+          domain=$(jq -r .domain <<< "$slots")
+          technical=$(jq -r .technical <<< "$slots")
+          final=$(jq -r .final <<< "$slots")
+          original='{}'
+          if [[ "$TASK_FIX" == true && -z "$domain$technical$final" ]]; then
+            original=$(python3 .github/scripts/task_reviewers.py --repo "$REPO" "$TASK" | jq -c '.tasks[0].slots')
+          fi
+
+          # Route the domain slot by field. Each pick excludes the PR author and occupied slots.
+          IFS=/ read -r _ _ field _ <<< "$TASK"
+          pick() {
+            local role=$1 other=$2 preferred member
+            local args=(--repo "$REPO" --config .github/reviewer-pool.yml --role "$role" --field "$field"
+                        --exclude "$AUTHOR" --exclude "$other" --exclude "$final")
+            preferred=$(jq -r --arg role "$role" '.[$role] // empty | ascii_downcase' <<< "$original")
+            if [[ -n "$preferred" ]]; then
+              member=$(python3 .github/scripts/pick_reviewer.py "${args[@]}" --member "$preferred") || return 1
+              if [[ "$member" == MEMBER ]]; then echo "$preferred"; return; fi
+            fi
+            python3 .github/scripts/pick_reviewer.py "${args[@]}"
+          }
+          if [[ -z "$domain" ]]; then
+            domain=$(pick domain "$technical")
+            [[ "$domain" != EMPTY ]] || domain=''
+          fi
+          if [[ -z "$technical" ]]; then
+            technical=$(pick technical "$domain")
+            [[ "$technical" != EMPTY ]] || technical=''
+          fi
+          echo "domain=$domain" >> "$GITHUB_OUTPUT"
+          echo "technical=$technical" >> "$GITHUB_OUTPUT"
+          echo "previous=$slots" >> "$GITHUB_OUTPUT"
+
+      - name: Request reviewers on the tested PR revision
+        id: assign
+        if: steps.pick.outcome == 'success'
+        env:
+          TASK: ${{ steps.pr-info.outputs.task }}
+          DOMAIN: ${{ steps.pick.outputs.domain }}
+          TECHNICAL: ${{ steps.pick.outputs.technical }}
+          PREVIOUS: ${{ steps.pick.outputs.previous }}
+        run: |
+          # Re-read the proposal decision and check runs before writing the slots on this PR.
+          eligible=$(PYTHONPATH=.github/scripts python3 - <<'PYTHON'
+          import os
+          from pr_review import mechanical_checks_pass
+          from proposal_review import api, sync_proposal_request
+          repo, number, head, task = (os.environ[key] for key in ("REPO", "PR", "HEAD_SHA", "TASK"))
+          pr = api(f"repos/{repo}/pulls/{number}")
+          if pr["state"] == "open" and not pr["draft"] and pr["base"]["ref"] == os.environ["DEFAULT_BRANCH"] and pr["head"]["sha"] == head:
+              proposal = sync_proposal_request(f"repos/{repo}", number, pr)
+              if proposal.get("state") == "approved" and proposal["path"] == task and mechanical_checks_pass(repo, head, task):
+                  print("ready")
+          PYTHON
+          )
+          [[ "$eligible" == ready ]] || exit 0
+
+          # Only new slots need invitations. Preserve the final slot and any existing requests.
+          requests=()
+          if [[ -n "$DOMAIN" && "$DOMAIN" != "$(jq -r .domain <<< "$PREVIOUS")" ]]; then
+            requests+=(-f "reviewers[]=$DOMAIN")
+          fi
+          if [[ -n "$TECHNICAL" && "$TECHNICAL" != "$(jq -r .technical <<< "$PREVIOUS")" ]]; then
+            requests+=(-f "reviewers[]=$TECHNICAL")
+          fi
+          if (( ${#requests[@]} )); then
+            pr=$(gh api "repos/$REPO/pulls/$PR")
+            jq -e --arg head "$HEAD_SHA" --arg base "$DEFAULT_BRANCH" \
+              '.state == "open" and (.draft | not) and .base.ref == $base and .head.sha == $head' <<< "$pr" >/dev/null || exit 0
+            python3 .github/scripts/slot_marker.py set --repo "$REPO" --pr "$PR" --domain "$DOMAIN" --technical "$TECHNICAL"
+            gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${requests[@]}" --silent
+          fi
+          echo "domain=$DOMAIN" >> "$GITHUB_OUTPUT"
+          echo "technical=$TECHNICAL" >> "$GITHUB_OUTPUT"
+          if [[ -n "$DOMAIN$TECHNICAL" ]]; then echo "assigned=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Build and post status comment
         if: steps.pr-info.outputs.task != ''
