@@ -1,0 +1,13 @@
+[project]
+name = "scienv-harbor-worker"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = ["harbor==0.27.0"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
