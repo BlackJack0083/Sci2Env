@@ -1,0 +1,7 @@
+reaction_id,file,n_points,temperature_unit,rate_unit
+r01,r01.csv,10,degC,1/s
+r02,r02.csv,10,degC,1/s
+r03,r03.csv,7,degC,1/s
+r04,r04.csv,7,degC,1/s
+r05,r05.csv,9,degC,1/s
+r06,r06.csv,7,degC,1/s

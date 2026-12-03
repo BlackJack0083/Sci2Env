@@ -1,0 +1,12 @@
+#!/bin/bash
+{% if canary %}
+# {{ canary }}
+{% endif %}
+# Verifier entrypoint: binary reward (literal 0/1 in reward.txt), CTRF report.
+mkdir -p /logs/verifier
+python3 /tests/node3_grade.py --reward binary || exit 2
+if python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/node3_test_outputs.py -rA; then
+  echo 1 > /logs/verifier/reward.txt
+else
+  echo 0 > /logs/verifier/reward.txt
+fi

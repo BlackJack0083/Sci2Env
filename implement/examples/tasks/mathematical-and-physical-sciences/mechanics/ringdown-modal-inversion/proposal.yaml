@@ -1,0 +1,31 @@
+# 《任务提议表》structured export (approved proposal). Fictional demo author.
+task_name: ringdown-modal-inversion
+title: Ringdown modal parameter identification
+domain: 数理
+field: 力学
+subfield: structural dynamics / experimental modal analysis
+scientific_question: >-
+  Identify the natural frequency and damping ratio of a resonator's dominant mode from
+  free-decay (ringdown) displacement records corrupted by sensor offset, drift and noise.
+description: >-
+  Identify undamped natural frequency and damping ratio from eight noisy ringdown records
+  with offset and drift, spanning light to heavy damping.
+difficulty: >-
+  The records span two orders of magnitude in damping. Heavily damped records contain only
+  three to four visible cycles, so the damped frequency differs measurably from the natural
+  frequency and every bias source matters: the sensor offset and drift distort peak-based
+  log-decrements, finite record length limits FFT half-power bandwidths, and the
+  natural-vs-damped frequency distinction (f0 = fd / sqrt(1 - zeta^2)) is easy to get wrong.
+  A careful solver must model offset, drift and decay jointly.
+expected_output: /root/results/modal_parameters.csv (sample_id, parameter, value)
+archetype: static_artifact
+keywords: [modal analysis, damping, ringdown, system identification]
+tags: [signal-processing, curve-fitting, inverse-problem]
+expert_time_estimate_hours: 3
+relevant_experience: Experimental modal analysis of MEMS and macro-scale resonators (demo profile).
+conflicts_of_interest: None
+authors:
+  - name: Demo Expert
+    email: demo.expert@example.org
+    organization: Example Institute of Mechanics
+    profile: https://example.org/demo-expert

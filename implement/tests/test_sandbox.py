@@ -1,0 +1,155 @@
+"""Executors: the docker command plan (separate-verifier semantics), ssh path mapping, host mode."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from node3.gates.sandbox import CmdResult, DockerExecutor, HostExecutor, LocalRunner, PackageInfo, SSHRunner
+
+
+def test_package_info(built):
+    info = PackageInfo.load(built["sci2env"])
+    assert info.artifacts == ["/root/results/modal_parameters.csv"]
+    assert info.agent_network == "public" and info.verifier_res["network_mode"] == "no-network"
+
+
+def _dry(pkg: Path, tmp_path: Path, **kw) -> DockerExecutor:
+    return DockerExecutor(pkg, tmp_path / "work", LocalRunner(), dry_run=True, **kw)
+
+
+def test_build_plan_passes_site_build_args(built, tmp_path):
+    ex = _dry(built["sci2env"], tmp_path, build_args={"PIP_INDEX_URL": "http://mirror/simple", "PIP_TRUSTED_HOST": ""})
+    ok, _, cmds, _ = ex.build()
+    assert ok and len(cmds) == 2
+    assert all("--build-arg PIP_INDEX_URL=http://mirror/simple" in c for c in cmds)
+    assert not any("PIP_TRUSTED_HOST" in c for c in cmds)  # empty values are dropped
+    assert cmds[0].endswith("/environment") and cmds[1].endswith("/tests")
+
+
+def test_agent_plan_oracle_vs_nop(built, tmp_path):
+    ex = _dry(built["sci2env"], tmp_path)
+    oracle = " \n".join(ex.run_agent("oracle", True).commands)
+    nop = " \n".join(ex.run_agent("nop", False).commands)
+    assert "--network bridge" in oracle and "--cpus 1 --memory 2048m" in oracle
+    assert "/solution" in oracle and "bash /solution/solve.sh" in oracle
+    assert "/solution" not in nop and "solve.sh" not in nop
+    for plan in (oracle, nop):  # artifacts are copied out by whitelist, then the container is destroyed
+        assert ":/root/results/modal_parameters.csv" in plan and "docker rm -f" in plan
+
+
+def test_verifier_plan_is_fresh_offline_and_limited(built, tmp_path):
+    ex = _dry(built["sci2env"], tmp_path)
+    src = tmp_path / "a.csv"
+    src.write_text("x\n")
+    plan = ex.run_verifier("oracle", {"/root/results/modal_parameters.csv": src}).commands
+    create = plan[0]
+    assert create.startswith("docker create") and "--network none" in create and "--memory 2048m" in create
+    assert create.endswith("bash /tests/test.sh") and "verifier-" in create
+    assert any(c.startswith("docker cp") and c.endswith(":/root/results/modal_parameters.csv") for c in plan)
+    assert any(":/logs/verifier/." in c for c in plan)
+
+
+def test_missing_artifact_is_not_copied_in(built, tmp_path):
+    ex = _dry(built["sci2env"], tmp_path)
+    plan = ex.run_verifier("nop", {"/root/results/modal_parameters.csv": None}).commands
+    assert not any(":/root/results" in c for c in plan)
+
+
+def test_no_network_agent_gets_network_none(pkg_copy, tmp_path):
+    pkg = pkg_copy("sci2env")
+    p = pkg / "task.toml"
+    p.write_text(p.read_text().replace('gpus = 0\nnetwork_mode = "public"', 'gpus = 0\nnetwork_mode = "no-network"'))
+    ex = _dry(pkg, tmp_path)
+    assert "--network none" in ex.run_agent("oracle", True).commands[0]
+
+
+def test_ssh_runner_maps_paths_under_the_build_root(tmp_path):
+    r = SSHRunner("user@host", tmp_path, "/data/runs/")
+    assert r.remote(tmp_path / "tasks" / "a" / "b") == "/data/runs/tasks/a/b"
+
+
+def test_image_tags_follow_the_package_hash(built, tmp_path, pkg_copy):
+    a = _dry(built["sci2env"], tmp_path / "1")
+    b = _dry(built["sci2env"], tmp_path / "2")
+    assert a.env_image == b.env_image and a.env_image != a.ver_image
+    other = pkg_copy("sci2env")
+    (other / "solution" / "solve.sh").write_text((other / "solution" / "solve.sh").read_text() + "\n# change\n")
+    assert _dry(other, tmp_path / "3").env_image != a.env_image
+
+
+def test_host_executor_builds_fake_roots(built, tmp_path):
+    ex = HostExecutor(built["sci2env"], tmp_path / "work")
+    run = ex.run_agent("nop", False)
+    root = tmp_path / "work" / "nop" / "agent-root"
+    assert (root / "root" / "data" / "index.csv").is_file()  # COPY interpreted
+    assert (root / "root" / "results").is_dir()  # RUN mkdir -p interpreted
+    assert not (root / "solution").exists() and not (root / "tests").exists()
+    assert run.artifacts == {"/root/results/modal_parameters.csv": None}
+    ver = ex.run_verifier("nop", run.artifacts)
+    assert ver.rc == 0 and '"reward": 0.0' in ver.files["reward-details.json"]
+    assert not (tmp_path / "work" / "nop" / "verifier-root" / "root" / "data").exists()  # verifier never sees inputs
+
+
+def test_host_mode_uses_the_python_node3_runs_on(built, tmp_path, monkeypatch):
+    """A venv that is not activated is not on PATH; the task's scripts just say ``python3``."""
+    decoy = tmp_path / "bin" / "python3"
+    decoy.parent.mkdir()
+    decoy.write_text("#!/bin/sh\nexit 97\n")
+    decoy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{decoy.parent}{os.pathsep}{os.environ['PATH']}")
+    ex = HostExecutor(built["tbsci"], tmp_path / "work")
+    run = ex.run_agent("oracle", True)
+    assert run.rc == 0 and all(run.artifacts.values()), run.log
+    ver = ex.run_verifier("oracle", run.artifacts)
+    assert ver.files["reward.txt"].strip() == "1", ver.log
+
+
+class _LocalSSH(SSHRunner):
+    """ssh replaced by a local bash. Like ssh, subprocess.run returns only once nothing holds the output open."""
+
+    def __init__(self, base: Path):
+        super().__init__("user@host", base, str(base / "remote"), detach_after=0.0)
+        self.calls: list[tuple[str, float]] = []
+        shim = base / "bin" / "timeout"  # macOS has no timeout(1)
+        shim.parent.mkdir(parents=True)
+        shim.write_text('#!/bin/bash\nshift\nexec "$@"\n')
+        shim.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{shim.parent}:{os.environ['PATH']}"}
+
+    def _ssh(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
+        t0 = time.time()
+        cp = subprocess.run(["bash", "-c", command], input=stdin or "", capture_output=True, text=True,
+                            timeout=timeout, env=self.env)
+        self.calls.append((command, time.time() - t0))
+        return CmdResult(cp.returncode, cp.stdout + cp.stderr, time.time() - t0)
+
+
+def test_remote_start_does_not_wait_for_the_job(tmp_path):
+    """Regression: the start call used to last as long as the job, so its 60 s limit failed every longer job."""
+    r = _LocalSSH(tmp_path)
+    res = r.exec_script("sleep 4; echo done", 60, "t")
+    assert res.rc == 0 and res.out.strip() == "done"
+    assert next(d for c, d in r.calls if "nohup" in c) < 2
+
+
+def test_remote_job_is_collected_when_the_start_call_hangs(tmp_path):
+    """The connection hung after the job had started: its result must still be read."""
+    class Hangs(_LocalSSH):
+        def _ssh(self, command, timeout, stdin=None):
+            res = super()._ssh(command, timeout, stdin)
+            return CmdResult(124, "", res.duration_s, timed_out=True) if "nohup" in command else res
+
+    res = Hangs(tmp_path).exec_script("echo done", 60, "t")
+    assert res.rc == 0 and res.out.strip() == "done"
+
+
+def test_remote_start_that_really_fails_is_reported(tmp_path):
+    class Refuses(_LocalSSH):
+        def _ssh(self, command, timeout, stdin=None):
+            return CmdResult(255, "connection refused", 0.0) if "nohup" in command else super()._ssh(command, timeout, stdin)
+
+    res = Refuses(tmp_path).exec_script("echo done", 60, "t")
+    assert res.rc == 255 and "could not start remote job" in res.out

@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import copy
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+
+from node3.pipeline.env_builder import build_environment
+from node3.pipeline.spec_compiler import compile_spec
+from node3.pipeline.synthesizer import synthesize
+from node3.profiles import get_profile
+
+ROOT = Path(__file__).resolve().parents[1]
+TASKS = ROOT / "examples" / "tasks"
+EXAMPLE = TASKS / "mathematical-and-physical-sciences" / "mechanics" / "ringdown-modal-inversion"
+EYRING = TASKS / "chemical-sciences" / "physical-and-analytical-chemistry" / "eyring-activation-parameters"
+
+
+@pytest.fixture(scope="session")
+def example_dir() -> Path:
+    return EXAMPLE
+
+
+@pytest.fixture(scope="session")
+def compiled():
+    """CompiledSpec of the example for each profile."""
+    return {p: compile_spec(EXAMPLE, get_profile(p)) for p in ("sci2env", "tbsci")}
+
+
+@pytest.fixture(scope="session")
+def ir_dict(compiled) -> dict:
+    return compiled["sci2env"].ir.model_dump(mode="json")
+
+
+@pytest.fixture
+def ir_data(ir_dict) -> dict:
+    """A fresh deep copy of a valid IR dict, for mutation tests."""
+    return copy.deepcopy(ir_dict)
+
+
+@pytest.fixture(scope="session")
+def built(tmp_path_factory, compiled) -> dict[str, Path]:
+    """The example rendered as a package for each profile (read-only: copy before mutating)."""
+    out = {}
+    for name, cs in compiled.items():
+        root = tmp_path_factory.mktemp(f"pkg-{name}")
+        pkg, gen = build_environment(cs, get_profile(name), root)
+        synthesize(cs, get_profile(name), pkg, gen)
+        out[name] = pkg
+    return out
+
+
+@pytest.fixture
+def pkg_copy(tmp_path, built):
+    """Factory: a mutable copy of the built package for a profile, at the same relative path."""
+
+    def make(profile: str = "sci2env") -> Path:
+        src = built[profile]
+        rel = src.relative_to(src.parents[3])  # tasks/<domain>/<field>/<slug>
+        dst = tmp_path / profile / rel
+        shutil.copytree(src, dst)
+        return dst
+
+    return make
+
+
+def copy_task(src: Path, root: Path) -> Path:
+    """Copy an example task directory to root/tasks/<domain>/<field>/<slug> (the Sci2Env layout)."""
+    dst = root / src.relative_to(TASKS.parent)
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+    return dst
+
+
+@pytest.fixture
+def submission_copy(tmp_path) -> Path:
+    return copy_task(EXAMPLE, tmp_path / "submission")
+
+
+@pytest.fixture(scope="session")
+def eyring_dir() -> Path:
+    return EYRING
+
+
+@pytest.fixture
+def task_copy(tmp_path):
+    """Factory: a mutable copy of an example task directory at tmp/<n>/tasks/<domain>/<field>/<slug>."""
+    count = iter(range(1000))
+
+    def make(src: Path = EXAMPLE) -> Path:
+        return copy_task(src, tmp_path / f"copy{next(count)}")
+
+    return make
+
+
+def load_yaml(p: Path) -> dict:
+    return yaml.safe_load(p.read_text(encoding="utf-8"))

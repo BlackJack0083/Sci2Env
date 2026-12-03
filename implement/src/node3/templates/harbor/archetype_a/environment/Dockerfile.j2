@@ -1,0 +1,24 @@
+{% if canary %}
+# {{ canary }}
+{% endif %}
+# Agent (solving) image for {{ slug }}: only agent-visible inputs are copied in.
+FROM {{ base_image }}
+
+# Optional package index (site configuration); unset by default.
+ARG PIP_INDEX_URL
+ARG PIP_TRUSTED_HOST
+{% if apt %}
+RUN apt-get update && apt-get install -y --no-install-recommends {{ apt|join(" ") }} && rm -rf /var/lib/apt/lists/*
+{% endif %}
+{% if pip %}
+RUN pip install --no-cache-dir {{ pip|join(" ") }}
+{% endif %}
+
+WORKDIR {{ workdir }}
+{% for d in agent_data %}
+{% if d.op == "ADD" %}
+# Too many files to copy one by one: the tar holds the same files as the folder, and ADD unpacks it.
+{% endif %}
+{{ d.op }} {{ d.context }} {{ d.target }}
+{% endfor %}
+RUN mkdir -p {{ output_dirs|join(" ") }}

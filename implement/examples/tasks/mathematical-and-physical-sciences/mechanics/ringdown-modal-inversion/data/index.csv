@@ -1,0 +1,9 @@
+sample_id,file,fs_hz,n_samples,quantity,unit
+s01,s01.csv,1000,4000,displacement,um
+s02,s02.csv,5000,2733,displacement,um
+s03,s03.csv,1000,1376,displacement,um
+s04,s04.csv,10000,12732,displacement,um
+s05,s05.csv,10000,1246,displacement,um
+s06,s06.csv,4000,1624,displacement,um
+s07,s07.csv,20000,1109,displacement,um
+s08,s08.csv,10000,838,displacement,um
