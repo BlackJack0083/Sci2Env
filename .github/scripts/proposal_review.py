@@ -25,7 +25,7 @@ TASK_FILE = re.compile(rf"(tasks/{SLUG}/{SLUG}/{SLUG})/(.+)")
 
 REVIEWER_POOL = yaml.safe_load((Path(__file__).resolve().parents[1] / "reviewer-pool.yml").read_text())
 MARKER = "<!-- sci2env-proposal "
-VERDICTS = {"/approve": "approved", "/revise": "revision-requested", "/decline": "declined"}
+VERDICTS = {"/proposal-approve": "approved", "/proposal-revise": "revision-requested", "/proposal-decline": "declined"}
 WAIT_AUTHOR = "waiting on author"
 WAIT_REVIEWER = "waiting on reviewer"
 WAIT_LABELS = {WAIT_AUTHOR, WAIT_REVIEWER}
@@ -67,7 +67,7 @@ def comment_body(message, record=None):
     """Render the public comment and preserve the machine-readable version marker."""
     headings = {"feedback": "提案科学评审意见",
                 "model-revision-requested": "提案初审需要返修",
-                "feedback-error": "暂时无法完成审核", "submitted": "已送人工评审"}
+                "feedback-error": "暂时无法完成审核", "submitted": "提案人工评审"}
     if record and record["state"] in headings:
         message = f"### {headings[record['state']]}\n\n{message}"
     if record is not None:
@@ -99,18 +99,23 @@ def decision_ref(record):
 def decide(endpoint, event, record, path, author, eligible):
     lines = event["comment"]["body"].strip().splitlines()
     command, *args = lines[0].split()
+    legacy = command in {"/approve", "/revise", "/decline"}
+    if legacy:
+        command = "/proposal-" + command[1:]
     if command not in VERDICTS:
         return
     actor = event["comment"]["user"]["login"].lower()
     if record.get("state") != "submitted" or actor != record["reviewer"] or actor == author or actor not in eligible:
         return post(endpoint, "当前没有分配给你的待审提案。")
+    if legacy and record.get("scoped_commands"):
+        return post(endpoint, f"请在 Conversation 新发一条评论，首行复制 `{command} {decision_ref(record)}`，下一行写明理由。")
     if args != decision_ref(record).split() or record["path"] != path:
         return post(endpoint, "版本不匹配，请使用有效的送审记录。提案已修改时，请使用新版本的自动送审记录。")
     if not "\n".join(lines[1:]).strip():
         return post(endpoint, "请在命令下一行写明人工评审理由。")
     result = {**record, "state": VERDICTS[command], "source_comment": event["comment"]["id"]}
     message = f"提案 `{record['path']}`（`{record['head']}`）的裁决为 **{result['state']}**。"
-    if command == "/revise":
+    if command == "/proposal-revise":
         message += f" @{author} 请按评审人在命令下方写明的理由修改提案 Markdown，并推送到本 PR。"
     post(endpoint, message, result)
     return result["state"]
@@ -341,10 +346,15 @@ def assignment_comment(repo, plan):
     previous = plan["previous"]
     reviewer = previous if previous in candidates else least_loaded(repo.removeprefix("repos/"), candidates)
     submitted = {**revision, "state": "submitted", "reviewer": reviewer, "round": plan["round"],
-                 "native_request": "open"}
+                 "native_request": "open", "scoped_commands": True}
     ref = decision_ref(submitted)
-    return comment_body(f"本轮提案评审人：`{reviewer}`。请审核 `{task}`（`{head}`）。在评论首行使用 `/approve {ref}`、"
-         f"`/revise {ref}` 或 `/decline {ref}`，下一行写明理由。", submitted)
+    return comment_body(
+        f"请 `{reviewer}` 审核提案 `{task}`。在 **Conversation** 新发一条评论，首行复制一条命令，下一行写明理由。\n\n"
+        f"| 提案裁决 | 本轮命令 |\n| --- | --- |\n"
+        f"| 通过提案 | `/proposal-approve {ref}` |\n"
+        f"| 请作者修改后重审 | `/proposal-revise {ref}` |\n"
+        f"| 拒绝提案并关闭 PR | `/proposal-decline {ref}` |\n\n"
+        "任务包送审后，再使用 GitHub 的 **Review changes** 提交评审。", submitted)
 
 
 def record_decision(event, repo, number, head):

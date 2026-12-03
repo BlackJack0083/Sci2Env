@@ -243,7 +243,7 @@ gh() {
             self.assertEqual(self.requests, {"scientist"})
 
             event_file.write_text(json.dumps({"repository": repo, "issue": {"number": 1}, "comment": {
-                "id": 999, "user": {"login": "scientist"}, "body": f"/revise {self.head}\nClarify the units.",
+                "id": 999, "user": {"login": "scientist"}, "body": f"/proposal-revise {self.head}\nClarify the units.",
             }}))
             step("decision")
             step("decision")
@@ -262,7 +262,7 @@ gh() {
         self.sync()
         self.assertEqual(self.labels, {"science", "waiting on reviewer"})
         self.assertFalse(self.package_state())
-        self.event("created", "scientist", command=f"/revise {self.head}\nClarify units.")
+        self.event("created", "scientist", command=f"/proposal-revise {self.head}\nClarify units.")
         self.sync()
         self.assertEqual(self.labels, {"science", "waiting on author"})
         self.assertFalse(self.package_state())
@@ -272,7 +272,7 @@ gh() {
         self.event("synchronize")
         self.sync()
         self.assertEqual(self.labels, {"science", "waiting on reviewer"})
-        self.event("created", "scientist", command=f"/approve {self.head}\nReady.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nReady.")
         repo = "repos/example/science"
         event = {"repository": {"default_branch": "main"}, "comment": {"id": self.clock}}
         with tempfile.TemporaryDirectory() as work:
@@ -301,7 +301,7 @@ gh() {
         self.event("opened")
         self.sync()
         self.assertEqual(self.labels, {"science", "waiting on reviewer"})
-        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nVerified.")
         self.sync()
         self.sync()
         # After approval the caller hands the shared labels to review-labels.
@@ -321,14 +321,14 @@ gh() {
         self.sync()
         self.assertEqual(self.labels, {"science"})
         self.event("synchronize")
-        self.event("created", "scientist", command=f"/decline {self.head}\nInsufficient evidence.")
+        self.event("created", "scientist", command=f"/proposal-decline {self.head}\nInsufficient evidence.")
         self.labels.add("proposal-approved ✅")
         self.sync()
         self.assertEqual(self.labels, {"science", "proposal-declined ❌"})
 
     def test_revision_request_clears_stale_labels(self):
         self.event("opened")
-        self.event("created", "scientist", command=f"/revise {self.head}\nPlease clarify.")
+        self.event("created", "scientist", command=f"/proposal-revise {self.head}\nPlease clarify.")
         self.labels.update(self.repo_labels)
         self.sync()
         self.assertEqual(self.labels, {"science", "waiting on author"})
@@ -336,7 +336,7 @@ gh() {
     def test_first_approval_creates_repository_label(self):
         self.repo_labels.clear()
         self.event("opened")
-        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nVerified.")
         with patch("proposal_review.subprocess.run") as create:
             self.sync()
         create.assert_called_once_with(["gh", "label", "create", "proposal-approved ✅", "--repo",
@@ -352,14 +352,14 @@ gh() {
         self.requests.remove("scientist")
         self.sync()
         self.assertEqual(self.requests, {"manual", "scientist"})
-        self.event("created", "scientist", command=f"/revise {self.head}\nClarify the units.")
+        self.event("created", "scientist", command=f"/proposal-revise {self.head}\nClarify the units.")
         self.sync()
         self.assertEqual(self.requests, {"manual"})
         self.blob, self.head = "d" * 40, "e" * 40
         self.event("synchronize")
         self.sync()
         self.assertEqual(self.requests, {"manual", "scientist"})
-        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nVerified.")
         self.sync()
         self.assertEqual(self.requests, {"manual"})
         self.draft = False
@@ -391,19 +391,34 @@ gh() {
         self.assertEqual(self.requests, {"scientist", "manual"})
         self.assertEqual(self.states().count("submitted"), 1)
         self.model.assert_called_once()
-        self.event("created", "scientist", command=f"/approve {self.head}\nChecked.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nChecked.")
         self.sync()
         self.assertEqual(self.states()[-1], "approved")
         self.assertEqual(self.requests, {"manual"})
 
     def test_legacy_pending_assignment_and_decline(self):
         self.event("opened")
-        self.comments[-1]["body"] = self.comments[-1]["body"].replace(', "native_request": "open"', '')
+        notice = self.comments[-1]
+        record = proposal_review.proposal_record(notice)
+        del record["scoped_commands"]
+        del record["native_request"]
+        notice["body"] = proposal_review.comment_body(f"在首行使用 `/decline {self.head}`，下一行写明理由。", record)
         self.sync()
         self.assertEqual(self.requests, {"scientist"})
         self.event("created", "scientist", command=f"/decline {self.head}\nAlready covered.")
         self.sync()
+        self.assertEqual(self.states()[-1], "declined")
         self.assertFalse(self.requests)
+
+    def test_new_assignment_explains_short_commands_without_deciding(self):
+        self.event("opened")
+        notice = self.comments[-1]["body"]
+        for action in ("approve", "revise", "decline"):
+            scoped = f"/proposal-{action} {self.head}"
+            self.assertIn(f"`{scoped}`", notice)
+            self.event("created", "scientist", command=f"/{action} {self.head}\nReason.")
+            self.assertIn(f"`{scoped}`", self.comments[-1]["body"])
+            self.assertEqual(self.states()[-1], "submitted")
 
     def test_open_registers_and_reports_once(self):
         self.event("opened")
@@ -417,18 +432,18 @@ gh() {
         self.event("opened")
         self.event("synchronize")
         self.assertEqual(list(records(self.comments))[-1]["reviewer"], "scientist")
-        self.event("created", "scientist", command=f"/revise {self.head}\nSpecify units.")
+        self.event("created", "scientist", command=f"/proposal-revise {self.head}\nSpecify units.")
         self.blob, self.head = "d" * 40, "e" * 40
         self.event("synchronize")
         self.assertEqual(self.states()[-1], "submitted")
         self.event("synchronize")
-        self.event("created", "scientist", command=f"/approve {self.head}\nUnits verified.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nUnits verified.")
         self.assertEqual(self.states(), ["registered", "feedback", "submitted", "revision-requested",
                                          "registered", "feedback", "submitted", "approved"])
 
     def test_only_assignee_can_decide(self):
         self.event("opened")
-        self.event("created", "other", command=f"/approve {self.head}\nOK")
+        self.event("created", "other", command=f"/proposal-approve {self.head}\nOK")
         self.assertEqual(self.states()[-1], "submitted")
 
     def test_new_proposal_invalidates_old_decision(self):
@@ -437,7 +452,7 @@ gh() {
         old = self.head
         self.blob, self.head = "d" * 40, "e" * 40
         self.event("synchronize")
-        self.event("created", "scientist", command=f"/approve {old}\nOK")
+        self.event("created", "scientist", command=f"/proposal-approve {old}\nOK")
         self.assertNotIn("approved", self.states())
 
     def test_assignment_is_idempotent(self):
@@ -453,7 +468,7 @@ gh() {
         self.comparison["files"] = [{"filename": self.task + "/environment/Dockerfile"}]
         self.head = "f" * 40
         self.event("synchronize")
-        self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {submitted}\nVerified.")
         self.assertEqual(self.states()[-1], "approved")
         self.model.assert_called_once()
 
@@ -463,7 +478,7 @@ gh() {
         self.head = "f" * 40
         self.comparison["files"] = [{"previous_filename": self.task + "/data/download.md",
                                      "filename": "archive/download.md", "status": "renamed"}]
-        self.event("created", "scientist", command=f"/approve {submitted}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {submitted}\nVerified.")
         self.assertNotIn("approved", self.states())
         self.event("synchronize")
         self.assertEqual(self.states().count("submitted"), 2)
@@ -479,7 +494,7 @@ gh() {
         self.event("opened")
         self.event("synchronize")
         self.comments[-1]["user"]["login"] = "author"
-        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nOK")
         self.assertNotIn("approved", self.states())
 
     def test_legacy_submission_requires_material_review(self):
@@ -487,7 +502,7 @@ gh() {
                   "reviewer": "scientist", "head": self.head}
         self.comments.append({"user": {"login": "github-actions[bot]"}, "created_at": self.pr()["updated_at"],
                               "body": f"<!-- sci2env-proposal {json.dumps(legacy)} -->\nSubmitted"})
-        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nOK")
         self.assertNotIn("approved", self.states())
 
     def test_repository_configuration_drives_scientific_and_human_review(self):
@@ -502,7 +517,7 @@ gh() {
             record = list(records(self.comments))[-1]
             self.assertEqual(record["judge"]["model"], "configured-model")
             self.assertEqual(record["reviewer"], "backup-reviewer")
-            self.event("created", "backup-reviewer", command=f"/approve {self.head}\nVerified.")
+            self.event("created", "backup-reviewer", command=f"/proposal-approve {self.head}\nVerified.")
             self.assertEqual(self.states()[-1], "approved")
 
     def test_gateway_selects_matching_endpoint_and_credential(self):
@@ -578,7 +593,7 @@ gh() {
         self.comments[1]["body"] = f"{marker}\n### 提案科学评审意见\n\n`{self.head}` · **Strong Reject**\n\n旧版报告"
         self.sync()
         self.assertFalse(self.requests)
-        self.event("created", "scientist", command=f"/approve {self.head}\nGood.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nGood.")
         self.assertNotIn("approved", self.states())
         self.event("synchronize")
         self.sync()
@@ -606,7 +621,7 @@ gh() {
         repo = "repos/example/science"
         def command(actor, comment_id):
             return {"repository": {"default_branch": "main"}, "comment": {
-                "id": comment_id, "user": {"login": actor}, "body": f"/decline {self.head}\nOut of scope."}}
+                "id": comment_id, "user": {"login": actor}, "body": f"/proposal-decline {self.head}\nOut of scope."}}
         self.event("opened")
         self.sync()
         wrong = command("other", 42)
@@ -642,7 +657,7 @@ gh() {
 
         with patch("proposal_review.api", side_effect=image_api):
             self.event("opened")
-            self.event("created", "scientist", command=f"/approve {self.head}\nChecked.")
+            self.event("created", "scientist", command=f"/proposal-approve {self.head}\nChecked.")
             self.sync()
             self.assertIn("proposal-approved ✅", self.labels)
             self.head = "c" * 40
@@ -660,7 +675,7 @@ gh() {
     def test_implementation_gate_compares_with_approved_revision(self):
         self.model.return_value = {"decision": "Strong Accept", "review": "Good"}
         self.event("opened")
-        self.event("created", "scientist", command=f"/approve {self.head}\nVerified.")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nVerified.")
         self.head = "c" * 40
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -693,15 +708,15 @@ gh() {
         self.event("opened")
         self.event("synchronize")
         os.environ["SCI2ENV_MODEL_REVISION"] = "deployment-2"
-        self.event("created", "scientist", command=f"/approve {self.head}\nOK")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nOK")
         self.assertEqual(self.states()[-1], "submitted")
         self.event("synchronize")
         self.assertEqual(self.states()[-3:], ["registered", "feedback", "submitted"])
         self.event("synchronize")
         self.assertEqual(list(records(self.comments))[-1]["round"], 2)
-        self.event("created", "scientist", command=f"/approve {self.head}\nOld review")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head}\nOld review")
         self.assertNotIn("approved", self.states())
-        self.event("created", "scientist", command=f"/approve {self.head} r2\nNew review")
+        self.event("created", "scientist", command=f"/proposal-approve {self.head} r2\nNew review")
         self.assertEqual(self.states()[-1], "approved")
         self.assertEqual(self.model.call_count, 2)
 
@@ -713,7 +728,7 @@ gh() {
     def test_cannot_resubmit_after_human_requests_changes_without_an_update(self):
         self.event("opened")
         self.event("synchronize")
-        self.event("created", "scientist", command=f"/revise {self.head}\nExplain weights")
+        self.event("created", "scientist", command=f"/proposal-revise {self.head}\nExplain weights")
         self.event("synchronize")
         self.assertEqual(self.states()[-1], "revision-requested")
 

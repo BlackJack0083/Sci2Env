@@ -326,8 +326,8 @@ jobs:
                 echo "> ℹ️ No completed **rubric review** is available; its result is advisory and won't change the assignment."
                 echo ""
               fi
-              echo "**Review process:**"
-              echo "1. Two reviewers — a **domain** reviewer and a **technical** reviewer — review your task in parallel. Each submits a GitHub review with **Approve** or **Request changes**."
+              echo "**Task package review**"
+              echo "1. The **domain** and **technical** reviewers review this task package in parallel. In **Files changed → Review changes**, choose **Approve** or **Request changes** and submit the review."
               echo "2. If changes are requested, push fixes and [run checks locally](${GITHUB_SERVER_URL}/${REPO}/blob/${DEFAULT_BRANCH}/README.md)."
               echo "3. After **both** reviewers approve, a **final reviewer** (bar-raiser) does a last stress-test pass before the task is merged."
             elif [ "$SOME_PENDING" = "true" ]; then
