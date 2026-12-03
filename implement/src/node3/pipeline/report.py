@@ -33,10 +33,14 @@ def _esc(s) -> str:
     return str(s).replace("|", "\\|").replace("\n", " ")
 
 
+DOCKER_HOSTS = {"ssh": "（另一台机器上的 Docker）", "e2b": "（E2B 沙箱里的 Docker）"}
+
+
 def render_report(rep: GateReport, ir: TaskSpecIR | None, profile: Profile) -> str:
+    where = f"`{rep.sandbox}`" + DOCKER_HOSTS.get(rep.docker_host, "")
     L: list[str] = ([f"<!-- {profile.canary} -->"] if profile.canary else []) + [
         f"# 验证报告：{rep.task}", "",
-        f"> 档位 `{rep.profile}` · 沙箱 `{rep.sandbox}` · 生成于 {rep.created_at} · node3 {rep.node3_version}", ""]
+        f"> 档位 `{rep.profile}` · 沙箱 {where} · 生成于 {rep.created_at} · node3 {rep.node3_version}", ""]
 
     # 1. verdict
     L += ["## 1. 结论", "", VERDICT_TEXT[rep.verdict], ""]

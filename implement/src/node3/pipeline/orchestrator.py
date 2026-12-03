@@ -8,7 +8,8 @@ verification_report.md, gate_report.json, and run.json (latest) / run.prev.json 
 before, for comparison). No database, no queue.
 
 Every run leaves these reports, also when there is no Docker to verify in. The task directory is written
-to in one case only: all seven gates passed, the six that run code in Docker (verdict VERIFIED).
+to in one case only: all seven gates passed, the six that run code in Docker (verdict VERIFIED). Where
+that Docker is, on this machine, on another one over ssh or in an E2B sandbox, makes no difference.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from node3 import __version__
 from node3.agents import AgentBackend, MockBackend, ModelError, OutputScopeError, can
 from node3.gates.repair import RepairBudget, digest
 from node3.gates.runner import GATE_NAMES, GateRunner, load_ir
-from node3.gates.sandbox import DockerExecutor, Executor, HostExecutor, LocalRunner, SSHRunner, docker_available
+from node3.gates.sandbox import (DockerExecutor, Executor, HostExecutor, LocalRunner, SandboxUnavailable, SSHRunner,
+                                 docker_available)
 from node3.pipeline.env_builder import build_environment
 from node3.pipeline.generate import GenerationError, feedback, generated
 from node3.pipeline.names import FIXED, MANIFEST, is_archive
@@ -40,7 +42,7 @@ from node3.schemas import AuditFinding, GateReport, GateResult, HumanTicket, Sta
 @dataclass
 class RunConfig:
     profile: str = DEFAULT_PROFILE
-    sandbox: str = "auto"  # auto | docker | host | dry-run
+    sandbox: str = "auto"  # auto | docker | host | dry-run | e2b (docker inside an E2B sandbox)
     out_root: Path = Path("build")
     docker_ssh: str | None = None
     remote_dir: str = "/tmp/node3-runs"
@@ -51,10 +53,6 @@ class RunConfig:
     reviewed_markdown: bool = False
     max_repairs: int = 5
     max_regenerations: int = 2  # how often a model is asked again for a file the gates found fault with
-
-
-class SandboxUnavailable(RuntimeError):
-    pass
 
 
 def _now() -> str:
@@ -68,6 +66,15 @@ def make_executor(pkg: Path, cfg: RunConfig) -> Executor:
         shutil.rmtree(work)
     if cfg.sandbox == "host":
         return HostExecutor(pkg, work)
+    if cfg.sandbox == "e2b":
+        from node3.gates.e2b import open_sandbox  # here, so that nothing of it is needed for the other modes
+
+        runner = open_sandbox(out_root)
+        try:
+            return DockerExecutor(pkg, work, runner, cfg.build_args, cfg.run_env)
+        except BaseException:  # a package that cannot even be read: the sandbox goes back before the error goes on
+            runner.close()
+            raise
     runner = SSHRunner(cfg.docker_ssh, out_root, cfg.remote_dir, cfg.ssh_opts) if cfg.docker_ssh else LocalRunner()
     if cfg.sandbox == "dry-run":
         return DockerExecutor(pkg, work, runner, cfg.build_args, cfg.run_env, dry_run=True)
@@ -247,15 +254,20 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
     except SandboxUnavailable as exc:  # check what needs no sandbox, record the plan, and say so in the report
         unavailable = str(exc)
         ex = make_executor(pkg, replace(cfg, sandbox="dry-run"))
-    gr = GateRunner(pkg, profile, ex, cfg.backend or MockBackend(), ir, RepairBudget(total=cfg.max_repairs))
-    if ex.mode == "dry-run":
-        g1 = gr.g1_static()
-        if g1.status != "FAIL":
-            _dry_run_gates(gr)
-        out = gr._ordered()
-    else:
-        out = gr.run()
-    stages.append(StageRecord(stage="GateRunner", status="ok", detail=f"sandbox={ex.mode}", duration_s=time.time() - t0))
+    try:
+        gr = GateRunner(pkg, profile, ex, cfg.backend or MockBackend(), ir, RepairBudget(total=cfg.max_repairs))
+        if ex.mode == "dry-run":
+            g1 = gr.g1_static()
+            if g1.status != "FAIL":
+                _dry_run_gates(gr)
+            out = gr._ordered()
+        else:
+            out = gr.run()
+    finally:
+        ex.close()  # a rented sandbox goes back also when a gate raised or the run was interrupted
+    host = getattr(getattr(ex, "runner", None), "name", "local") if ex.mode == "docker" else ""
+    stages.append(StageRecord(stage="GateRunner", status="ok", duration_s=time.time() - t0,
+                              detail=f"sandbox={ex.mode}" + (f" ({host})" if host not in ("", "local") else "")))
     # node3's files may change during gating only through an applied repair (recorded); anything else
     # (code under test writing into the package, a bug) must not be absorbed into the manifest
     repaired = {f for r in out.repairs if r.outcome == "applied" for f in r.files_changed}
@@ -267,14 +279,20 @@ def gate_package(pkg: Path, cfg: RunConfig, stages: list[StageRecord] | None = N
                                        title="门禁运行期间生成文件被改动",
                                        question=ask("以下文件在门禁期间变化，且不是修复器所为；结论不可信，未更新清单：", drift),
                                        evidence=drift))
-    if unavailable:
+    if unavailable and cfg.sandbox == "e2b":
+        out.tickets.append(HumanTicket(
+            id=f"T{len(out.tickets) + 1:02d}", audience="engineer", title="没有可用的 E2B 沙箱，任务包没有得到验证",
+            question=f"没能得到一个可用的 E2B 沙箱（{unavailable}），所以需要运行代码的六项门禁都没有运行，只做了静态检查。"
+                     "请检查 E2B_API_KEY、E2B_API_URL、E2B_DOMAIN、NODE3_E2B_TEMPLATE 和沙箱的并发名额后重跑。",
+            options=["检查沙箱服务的设置和名额后重跑", "改用 --sandbox docker，在装有 Docker 的机器上跑"]))
+    elif unavailable:
         where = f"ssh {cfg.docker_ssh}" if cfg.docker_ssh else "这台机器"
         out.tickets.append(HumanTicket(
             id=f"T{len(out.tickets) + 1:02d}", audience="engineer", title="没有可用的 Docker，任务包没有得到验证",
             question=f"{where}上没有可用的 Docker（{unavailable}），所以需要运行代码的六项门禁都没有运行，只做了静态检查。"
                      "请在装有 Docker 的机器上重跑，或用 --docker-ssh 指定一台。",
             options=["在装有 Docker 的机器上重跑", "用 --docker-ssh user@host 指定一台有 Docker 的机器"]))
-    rep = GateReport(task=pkg.name, profile=profile.name, sandbox=ex.mode, ir_hash=cs.ir_hash if cs else "",
+    rep = GateReport(task=pkg.name, profile=profile.name, sandbox=ex.mode, docker_host=host, ir_hash=cs.ir_hash if cs else "",
                      package_hash=package_hash(pkg), package_dir=str(pkg), verdict="VERIFIED_PENDING_SANDBOX",
                      kept=[rel for rel in FIXED if owned and rel not in owned and (pkg / rel).is_file()],
                      packed=sorted(filter(is_archive, owned)),

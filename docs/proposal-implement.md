@@ -21,9 +21,9 @@ PYTHONPATH=implement/src uv run --locked python -m node3 precheck \
 
 下表用 `node3` 简写 `PYTHONPATH=implement/src uv run --locked python -m node3`。
 
-写回需要 Docker。`--sandbox host` 是在本机试跑（不隔离，只能跑信得过的材料），`--sandbox dry-run` 只列出将要执行的 docker 命令。这两种方式结论最多是 `VERIFIED_PENDING_SANDBOX`，不写回。
+写回需要 Docker。`--sandbox host` 是在本机试跑（不隔离，只能跑信得过的材料），`--sandbox dry-run` 只列出将要执行的 docker 命令。这两种方式结论最多是 `VERIFIED_PENDING_SANDBOX`，不写回。Docker 可以在本机，也可以在另一台机器上（`--docker-ssh`）或 E2B 沙箱里（`--sandbox e2b`，见“在 E2B 沙箱里验证”），三种情况检查的内容相同，通过都是 `VERIFIED`。
 
-使用 `--docker-ssh` 时，Docker 所在机器需要提供 `python3`，用于读取 Docker 返回的单文件数据流。每个声明的求解器产物上限为 1 GiB。评分器收取 `reward.txt`、`reward.json`、`reward-details.json` 和 `ctrf.json`，每个文件上限为 16 MiB。
+使用 `--docker-ssh` 或 `--sandbox e2b` 时，Docker 所在的机器需要提供 `python3`，用于读取 Docker 返回的单文件数据流。Docker 20.10 和 26.1 都试过。每个声明的求解器产物上限为 1 GiB。评分器收取 `reward.txt`、`reward.json`、`reward-details.json` 和 `ctrf.json`，每个文件上限为 16 MiB。
 
 ## 命令
 
@@ -90,6 +90,28 @@ PYTHONPATH=implement/src uv run --locked python -m node3 implement "$TASK_DIR" \
 **出了问题找谁。** 缺科学判据或材料互相矛盾是 `NEEDS_EXPERT`。模型服务调不通、回答不能用、重写两轮仍不过、依赖装不上、镜像构建失败，都是 `NEEDS_ENGINEER`，工单里写明原因。模型写的文件有问题，不会算到专家头上。
 
 **密钥。** 只有模型客户端用它：启动时读出并从进程环境里删掉，之后启动的任何进程（包括 docker 命令）都拿不到。它不会写进日志、`run.json`、报告和生成的文件；服务端的报错里带着它时，会先抹掉再记录。`run.json` 记的是模型名、版本、请求次数和请求地址的 SHA-256，不记地址本身。每次请求的输入和回答记在 `build/runs/<task>/model_calls.jsonl`，便于排查。
+
+## 在 E2B 沙箱里验证
+
+机器上没有 Docker 时，可以把验证放进 [E2B](https://e2b.dev) 沙箱：`--sandbox e2b`。每一轮验证开一个沙箱，在沙箱里的 Docker 中做同样的七项检查，做完就销毁，出错或被取消时也一样。`/proposal-implement` 的工作流不用它，仍然用 runner 上的 Docker。
+
+```bash
+export E2B_API_KEY=<密钥>                           # 自建的沙箱服务另设 E2B_API_URL、E2B_DOMAIN
+PYTHONPATH=implement/src uv run --locked --with 'e2b>=2' python -m node3 implement "$TASK_DIR" \
+  --profile sci2env --reviewed-markdown --sandbox e2b --out build
+```
+
+| 变量 | 说明 |
+|---|---|
+| `E2B_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN` | 由 `e2b` 包读取。密钥只留在 node3 自己的进程里，沙箱里的命令和容器拿不到 |
+| `NODE3_E2B_TEMPLATE` | 沙箱模板，默认 `node3-docker`。模板里要有 Docker 和 `python3`，构建方法见 [`implement/scripts/e2b_template/`](../implement/scripts/e2b_template/README.md) |
+| `NODE3_E2B_TIMEOUT` | 一个沙箱最长存活的秒数，默认 3600。一轮验证要在这段时间内做完 |
+| `NODE3_E2B_HEADERS` | 可选，沙箱服务要求的额外请求头，写成 `Name=value,Name=value` |
+
+- `run.json` 的 `sandbox` 仍是 `docker`，另有一项 `docker_host` 说明 Docker 在哪：`local`（本机）、`ssh`（`--docker-ssh`）或 `e2b`。报告的抬头也会写明。
+- 拿不到沙箱时（没装 `e2b` 包、密钥不对、模板不存在、名额已满），只做静态检查，结论是 `NEEDS_ENGINEER`，不写回。
+- 镜像存在沙箱的内存里，任务包先传到沙箱的磁盘上，两者都要放得下。同时能开几个沙箱由服务的名额决定，node3 一次用一个。
+- 这种方式在一套自建的 E2B 服务上验证过（`e2b` 包 2.28.0，沙箱里是 Docker 20.10）；公有的 e2b.dev 没有试过。
 
 ## 流程
 

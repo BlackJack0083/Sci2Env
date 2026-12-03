@@ -164,7 +164,7 @@ class _LocalSSH(SSHRunner):
         shim.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{shim.parent}:{os.environ['PATH']}"}
 
-    def _ssh(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
+    def _call(self, command: str, timeout: float, stdin: str | None = None) -> CmdResult:
         t0 = time.time()
         cp = subprocess.run(["bash", "-c", command], input=stdin or "", capture_output=True, text=True,
                             timeout=timeout, env=self.env)
@@ -183,8 +183,8 @@ def test_remote_start_does_not_wait_for_the_job(tmp_path):
 def test_remote_job_is_collected_when_the_start_call_hangs(tmp_path):
     """The connection hung after the job had started: its result must still be read."""
     class Hangs(_LocalSSH):
-        def _ssh(self, command, timeout, stdin=None):
-            res = super()._ssh(command, timeout, stdin)
+        def _call(self, command, timeout, stdin=None):
+            res = super()._call(command, timeout, stdin)
             return CmdResult(124, "", res.duration_s, timed_out=True) if "nohup" in command else res
 
     res = Hangs(tmp_path).exec_script("echo done", 60, "t")
@@ -193,8 +193,8 @@ def test_remote_job_is_collected_when_the_start_call_hangs(tmp_path):
 
 def test_remote_start_that_really_fails_is_reported(tmp_path):
     class Refuses(_LocalSSH):
-        def _ssh(self, command, timeout, stdin=None):
-            return CmdResult(255, "connection refused", 0.0) if "nohup" in command else super()._ssh(command, timeout, stdin)
+        def _call(self, command, timeout, stdin=None):
+            return CmdResult(255, "connection refused", 0.0) if "nohup" in command else super()._call(command, timeout, stdin)
 
     res = Refuses(tmp_path).exec_script("echo done", 60, "t")
     assert res.rc == 255 and "could not start remote job" in res.out
