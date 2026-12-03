@@ -10,11 +10,14 @@ stage=setup
 finish() {
   rc=$?
   trap - EXIT
+  if [[ "$rc" == 0 && "$stage" != implemented && "$stage" != validated ]]; then rc=1; fi
   printf '{"stage":"%s","exit_code":%d}\n' "$stage" "$rc" > complete.json
   curl -fsS --retry 3 -T complete.json "$COMPLETE_URL" >/dev/null
   exit "$rc"
 }
 trap finish EXIT
+trap 'exit 143' TERM HUP
+trap 'exit 130' INT
 if ! docker info >/dev/null 2>&1; then
   dockerd >docker.log 2>&1 &
   for i in {1..45}; do docker info >/dev/null 2>&1 && break; sleep 1; done
@@ -56,6 +59,7 @@ PY
     git -C input add -f -A -- "$TASK"
     git -C input diff --cached --binary --no-ext-diff --no-textconv --no-renames HEAD -- "$TASK" >runtime.patch
     curl -fsS --retry 3 -T runtime.patch "$PATCH_URL" >/dev/null
+    stage=implemented
   fi
   exit "$rc"
 fi
@@ -107,3 +111,4 @@ if trial.get("exception_info") is not None or trial["verifier_result"]["rewards"
     sys.exit(f"{agent} returned an unexpected result")
 PY
 done
+stage=validated

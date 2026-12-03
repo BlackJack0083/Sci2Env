@@ -93,7 +93,7 @@ class ImplementationTest(unittest.TestCase):
                   "gates": [{"gate": name, "status": "PASS", "mode": "docker"} for name in GATES],
                   "stages": [{"stage": "WriteBack", "status": "ok"}], "written_back": ["task.toml"]}
         self.store[key + "run.json"] = json.dumps(report).encode()
-        self.store[key + "complete.json"] = b'{"exit_code":0,"stage":"implement"}'
+        self.store[key + "complete.json"] = b'{"exit_code":0,"stage":"implemented"}'
 
     def collect(self):
         impl.collect(self.api, self.store, self.h)
@@ -116,7 +116,7 @@ class ImplementationTest(unittest.TestCase):
         self.collect()
         self.assertEqual(self.h.create.call_count, 2)
         self.assertIn(commit, self.notes[50]["body"])
-        self.store["7/11/validate/complete.json"] = b'{"exit_code":0,"stage":"nop"}'
+        self.store["7/11/validate/complete.json"] = b'{"exit_code":0,"stage":"validated"}'
         self.collect()
         self.assertIn("Oracle/NOP", self.notes[50]["body"])
         self.assertNotIn("pending/7/11", self.store)
@@ -149,6 +149,16 @@ class ImplementationTest(unittest.TestCase):
         self.collect()
         self.assertIn("Which units apply?", self.notes[50]["body"])
         self.h.create.assert_called_once()
+
+    def test_interrupted_validation_cannot_report_success(self):
+        self.submit(self.approved)
+        job = json.loads(self.store["pending/7/11"])
+        job.update(phase="validate", published=self.sha)
+        self.store["pending/7/11"] = json.dumps(job).encode()
+        self.store["7/11/validate/complete.json"] = b'{"exit_code":0,"stage":"build-environment"}'
+        self.collect()
+        self.assertIn("validate 失败", self.notes[50]["body"])
+        self.assertNotIn("检查通过", self.notes[50]["body"])
 
     def test_untrusted_approval_and_revoked_round(self):
         fake = {**self.approved, "id": 12, "author": {"id": 4}}

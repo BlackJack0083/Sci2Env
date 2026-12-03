@@ -213,7 +213,8 @@ def advance(job, api, store, sandbox):
         return "MR 提交或提案裁决已更新，本轮结果已过期。"
     raw = store.read(job["key"] + "/implement/run.json")
     report = json.loads(raw) if raw else {}
-    if done["exit_code"]:
+    final_stage = "implemented" if phase == "implement" else "validated"
+    if done["exit_code"] or done["stage"] != final_stage:
         lines = [f"{phase} 失败（{done['stage']}），受检提交 `{mr['sha']}`。"]
         if phase == "implement":
             for ticket in report.get("tickets", []):
