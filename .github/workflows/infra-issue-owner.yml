@@ -49,7 +49,10 @@ jobs:
           HAS_LABEL: ${{ contains(github.event.issue.labels.*.name, 'infra') }}
         run: |
           if [ "$HAS_LABEL" != "true" ]; then
-            gh label view infra --repo "$REPO" >/dev/null 2>&1 || gh label create infra --repo "$REPO" --color 1d76db || gh label view infra --repo "$REPO" >/dev/null
+            if ! gh api --silent "repos/$REPO/labels/infra" 2>/dev/null; then
+              gh label create infra --repo "$REPO" --color 1d76db || \
+                gh api --silent "repos/$REPO/labels/infra"
+            fi
             gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label "infra"
           fi
           OWNERS=$(python3 .github/scripts/infra_owners.py)

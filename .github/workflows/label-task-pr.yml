@@ -60,7 +60,10 @@ jobs:
           for tag in "new task" "task fix" "infra"; do
             if [ "$tag" = "$LABEL" ]; then
               if ! grep -Fxq "$tag" <<<"$CURRENT"; then
-                gh label view "$tag" --repo "$REPO" >/dev/null 2>&1 || gh label create "$tag" --repo "$REPO" --color c5def5 || gh label view "$tag" --repo "$REPO" >/dev/null
+                if ! gh api --silent "repos/$REPO/labels/${tag// /%20}" 2>/dev/null; then
+                  gh label create "$tag" --repo "$REPO" --color c5def5 || \
+                    gh api --silent "repos/$REPO/labels/${tag// /%20}"
+                fi
                 gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$tag"
               fi
             elif grep -Fxq "$tag" <<<"$CURRENT"; then

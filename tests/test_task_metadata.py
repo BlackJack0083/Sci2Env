@@ -44,7 +44,7 @@ gh() {
     *"/contents/"*) echo "$MANIFEST"; return "$API_RC" ;;
     *"/pulls/1 --jq "*) echo "$LIVE_HEAD" ;;
     *"/labels --jq "*) echo "$HAS_LABEL" ;;
-    "label view "*) return 0 ;;
+    "api --silent repos/o/r/labels/gpu") return 0 ;;
     "pr edit "*) echo "EDIT $*" ;;
     *) return 2 ;;
   esac
