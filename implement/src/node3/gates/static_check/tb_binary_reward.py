@@ -1,6 +1,6 @@
 """Vendored from harbor-framework/terminal-bench-science, ci_checks/check-binary-reward.py
 (commit 3a89611). Copyright 2026 Harbor Framework Team, Apache License 2.0: see LICENSE.tbs
-and THIRD_PARTY_NOTICES.md.
+and docs/proposal-implement.md.
 
 Changes for node3: the module docstring and the command-line driver (``main``) are removed;
 ``check_task(task_dir)`` is called by node3's ``binary-reward`` rule. The analysis itself is

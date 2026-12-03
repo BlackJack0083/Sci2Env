@@ -13,7 +13,7 @@ Node 4's rubric review judges it.
 
 Several rules are rewritten from harbor-framework/terminal-bench-science,
 Copyright 2026 Harbor Framework Team, Apache License 2.0 (LICENSE.tbs);
-THIRD_PARTY_NOTICES.md lists them."""
+docs/proposal-implement.md lists them."""
 
 from __future__ import annotations
 
