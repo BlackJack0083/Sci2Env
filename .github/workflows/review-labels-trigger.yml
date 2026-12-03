@@ -1,4 +1,8 @@
 name: Review Labels Trigger
+run-name: >-
+  ${{ (contains(github.event.pull_request.labels.*.name, 'new task') ||
+       contains(github.event.pull_request.labels.*.name, 'task fix')) &&
+       'Task review' || 'Skip non-task review' }} · PR #${{ github.event.pull_request.number }}
 
 # fork PR 上 review 事件只有只读权限。把 PR 编号交给默认分支上的作业；
 # 评审人的身份、提交和结论由后者从 GitHub 原生 review 记录重新读取。
@@ -9,8 +13,11 @@ on:
 permissions: {}
 jobs:
   capture-context:
-    # Comment-only reviews also clear GitHub's pending request. A proposal still
-    # needs its assigned reviewer until a versioned decision command arrives.
+    # label-task-pr.yml 按变更路径标记新任务和任务修复。提案评审人只提交评语时
+    # 也要同步待审请求，任务包的原生评审被撤销时则要重新核对批准标签。
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'new task') ||
+      contains(github.event.pull_request.labels.*.name, 'task fix')
     runs-on: ubuntu-latest
     steps:
       - name: Save PR number
