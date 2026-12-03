@@ -236,3 +236,41 @@ def test_collector_accepts_single_regular_file_only():
             else:
                 with pytest.raises(ValueError):
                     copy_member(archive, output, limit)
+
+
+def test_a_missing_file_is_not_an_error_whichever_docker_says_so(tmp_path, monkeypatch):
+    """Docker 26 and Docker 20.10 word "no such file" differently. Both mean the solver wrote nothing there,
+    which is what a Nop run looks like; anything else Docker complains about stays an error."""
+    import io
+    import tarfile
+
+    import pytest
+
+    from node3.gates.collect_file import collect
+
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        member = tarfile.TarInfo("result")
+        member.size = 4
+        archive.addfile(member, io.BytesIO(b"data"))
+    (tmp_path / "one.tar").write_bytes(data.getvalue())
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/bash\ncase "$2" in\n'
+                    '  c:/new) echo "Error response from daemon: Could not find the file /new in container c" >&2; exit 1;;\n'
+                    '  c:/old) echo "Error: No such container:path: c:/old" >&2; exit 1;;\n'
+                    '  c:/there) cat "$(dirname "$0")/../one.tar";;\n'
+                    '  *) echo "Error response from daemon: No such container: gone" >&2; exit 1;;\n'
+                    'esac\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    out = tmp_path / "out"
+    out.mkdir()
+    for source in ("c:/new", "c:/old"):
+        collect(source, out / "file", 16)
+        assert not (out / "file").exists()
+    collect("c:/there", out / "file", 16)
+    assert (out / "file").read_bytes() == b"data"
+    with pytest.raises(ValueError, match="No such container: gone"):
+        collect("gone:/x", out / "other", 16)
+    assert [p.name for p in out.iterdir()] == ["file"]
